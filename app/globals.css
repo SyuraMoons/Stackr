@@ -1,0 +1,69 @@
+:root {
+  color: #1c1917;
+  background: #f7f4ee;
+  font-family: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4rem;
+}
+
+h1 {
+  font-size: 2.4rem;
+  line-height: 1;
+  margin: 0.2rem 0 0.6rem;
+}
+
+.kicker {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  color: #14532d;
+}
+
+.lede {
+  font-size: 1.15rem;
+  line-height: 1.45;
+}
+
+.note,
+.empty {
+  color: #57534e;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 1.5rem;
+}
+
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.55rem 0.4rem;
+  border-bottom: 1px solid #e7e5e4;
+  font-size: 0.95rem;
+}
+
+.kind {
+  font-weight: 700;
+}
+
+.kind.refuse {
+  color: #57534e;
+}
+
+.kind.buy {
+  color: #14532d;
+}
+
+.kind.sell {
+  color: #9a3412;
+}
