@@ -4,27 +4,28 @@ Base Stocks Maxxing Season, track **Agentic Stock Finance**.
 
 ## One-liner
 
-Stackr automates the market-maker check, not the market-maker privilege. A wallet on Base compares Coinbase’s published value with the pool price, trades its own USDC only when the gap covers the cost, records a refusal otherwise, and publishes the result against buying once and holding. It cannot mint or redeem, so it cannot pin the token to the share. The real mechanism is [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+Stackr runs two agents on the same B20 stocks and shows both records. The gap agent trades a builder-funded wallet only when Coinbase's published value and the Base pool price differ by more than the cost. The research agent runs a separate paper book: it scores the company and proposes buy, sell, or wait, and it will not pay a premium the execution check rejects. Neither agent can mint or redeem, so neither can pin the token to the share. The mechanism is [HOW_IT_WORKS.md](HOW_IT_WORKS.md). The research rules are [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
 
 ## Hackathon
 
 - Event: [Stocks Maxxing Season](https://www.base.org/stocksmaxxing). Build window Nov 5–Dec 12, 2026. Submit by **Dec 12, 2026, 23:59 UTC**.
 - Track: Agentic Stock Finance, $20,000 Base prize pool. The line we are entering is **research-to-portfolio**: research changes a portfolio, and the change can be checked.
 - Submission: a public X post with a video demo tagging @buildonbase, plus the quest form. A video alone is not the whole submission.
-- Eligibility: original work on Base. Projects that enable trading for US users are ineligible. This app has no visitor trade button. The agent trades a wallet the builder funded.
+- Eligibility: original work on Base. Projects that enable trading for US users are ineligible. This app has no visitor trade button. The gap agent trades a wallet the builder funded. The research agent never sends that transaction.
 - The public quest page we read does not print a 50/25/25 judging split. The [official rules](https://www.base.org/stocksmaxxing/rules) say submissions are scored on the criteria on the quest page, weighted equally unless that page sets different weights.
-- Solo builder.
 
-Bankr is a possible execution pipe when the rule says to swap, and Bankr is a partner on this track ($1,000). We are not launching a token, so BaseStonk is out.
+Bankr is a possible execution pipe when the gap rule says to swap, and Bankr is a partner on this track ($1,000). We are not launching a token, so BaseStonk is out.
 
-## Product
+## Two agents
 
-1. **Capital.** The builder sends USDC to the agent wallet once. There is no other funding source. Strangers are not asked to pay for the price check, deposit, or buy a token.
-2. **Research.** On a timer, for a short fixed list of B20 stocks, read Coinbase’s published value and the Base pool price. Record time, ticker, both prices, the gap, and the decision **before** any swap.
-3. **Rule.** Trade only if the gap is larger than fees plus slippage, the feed is fresh, and the size is inside a cap fixed in advance. Otherwise refuse. This is the same shape of rule a mint-and-redeem desk runs, cut down to a pool swap. A model may write a note under the record after the rule has run. If they disagree, the rule wins. The model is not an AI peg.
-4. **Page.** Holdings (using the B20 multiplier), every decision, the transaction hash when a trade happened, and performance against buying once and holding.
+Same watched list, same published value, same pool price, same size cap (`MAX_TRADE_USD`, default 25 USDC). Two books. Two decision rows per tick. Neither row is an input to the other agent's order.
 
-Watched names start small: liquid tickers that have a NAV feed and a real pool, such as NVDAc, TSLAc, and AAPLc. The list is fixed before looking at results.
+1. **Gap agent. Real wallet.** On a timer, read Coinbase's published value and the Base pool price. Record time, ticker, both prices, the gap, and the decision **before** any swap. Trade only if the gap is larger than fees plus slippage, the feed is fresh, and the size is inside the cap. Otherwise refuse. A model may write a note under the row after the rule has run. If they disagree, the rule wins. This is the check a mint-and-redeem desk runs, cut down to a pool swap.
+2. **Research agent. Paper book.** Score the underlying company, then propose buy, sell, or wait. The model may propose. It cannot change a score, skip a mandatory gate, or send a transaction. A new buy also has to pass an execution check: do not pay more than 2% above the published value. A wide discount does not force a buy, and it does not block one. The company gates do that. Paper fills stay labeled as paper.
+
+The default cost gap is 1% (`MIN_GAP_BPS` 100). Inside that band the gap agent refuses and the research agent may still buy a company that passes its gates. Past a 2% premium the gap agent sells and the research agent will not open a buy. The worked cases are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+
+Watched names start small: liquid tickers that have a NAV feed and a real pool, NVDAc, TSLAc, and AAPLc. The list is fixed before looking at results. The research agent ships NVDAc first, then the other two.
 
 ## Why this and not the nearby products
 
@@ -32,45 +33,53 @@ Watched names start small: liquid tickers that have a NAV feed and a real pool, 
 |---|---|---|
 | [Mo](https://www.mo.xyz/arbitrage) | Premium or discount of the onchain price versus the US reference. Says the figure is before costs and is not a profit. | Does not trade, refuse, or score against holding. |
 | [Stockify](https://www.stockify.finance/stocks) | Table of onchain price, Nasdaq price, and premium. | Same. A display, not a track record. |
-| [Bankr](https://bankr.bot) | Trades tokenized stocks from chat, X, or Telegram, after a location check. | Fills the prompt. It does not require a precommitted gap. |
-| [Glider + Bitwise](https://blog.glider.fi/introducing-automated-token-portfolios-atps-by-bitwise-powered-by-coinbase-and-glider/) | Rebalances a user’s wallet to a published model. | Not a gap trade. Not this wallet’s score. |
-| [Occupy](https://occupy.virtuals.io/) | Token trading fees buy a shared stock treasury. | Buys because a token traded, not because the stock was cheap versus the published value. |
-| [Maat](https://github.com/duongnq2798/maat) | Own treasury, public allow-or-refuse on Base. | The proposal comes from a model, not from this price gap. |
+| [Bankr](https://bankr.bot) | Trades tokenized stocks from chat, X, or Telegram, after a location check. | Fills the prompt. It does not require a precommitted gap or a company-score gate. |
+| [Glider + Bitwise](https://blog.glider.fi/introducing-automated-token-portfolios-atps-by-bitwise-powered-by-coinbase-and-glider/) | Rebalances a user's wallet to a published model. | Not these two books. Not this wallet's score. |
+| [Occupy](https://occupy.virtuals.io/) | Token trading fees buy a shared stock treasury. | Buys because a token traded, not because a rule on this list fired. |
+| [Maat](https://github.com/duongnq2798/maat) | Own treasury, public allow-or-refuse on Base. | One model proposal. Stackr also keeps the gap rule on its own book and shows both decisions. |
 
-The page is worth building only as the wallet’s record. Rebuilding Mo’s table is not a product.
+The page is worth building as the two books' record. Rebuilding Mo's table is not a product.
 
 ## Explicitly out
 
 - Token launch, creator-fee treasury, x402 shop, login, user deposits, user trade button.
-- News alerts, whale copying, signal marketplace, child agents per ticker, WhatsApp or Telegram as the product.
-- Reselling a paid data subscription (TradingView or anything similar). A personal login is not a right to resell the feed.
-- Pretending the agent can mint or redeem shares, or that an LLM is what keeps the token aligned with the stock. Base does not run that process. Authorized firms do, with software, for profit.
+- A visitor-deployed agent, a signal marketplace, whale copying, child agents per ticker, WhatsApp or Telegram as the product.
+- Reselling a paid data subscription (TradingView or anything similar). A personal login is not a right to resell the feed. The research agent uses SEC EDGAR and a free daily price source. A licensed news feed is out.
+- One shared order that averages the two agents. They may disagree. Both rows stay.
+- The research agent sending a mainnet swap, raising the cap, or writing the gap agent's row.
+- Pretending either agent can mint or redeem shares, or that a model is what keeps the token aligned with the stock. Base does not run that process. Authorized firms do, with software, for profit.
+- Inventing a gap-agent fill when the log says refuse. A research-agent paper fill has to be labeled as paper.
 
 ## Rails
 
-- B20 tokenized stocks: ERC-20, addresses start with `0xb2000000`, 8 decimals. Dividends and splits change `uiMultiplier()`. Use `balanceOfUI`. One token is not permanently one share.
-- Token list: https://api.coinbase.com/v1/tokenized-stocks
-- NAV feed addresses: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds
-- Published value is a reference, not a live bid. Check freshness before acting. Off hours the feed can hold the last value.
-- Pool price from Base (Aerodrome is the main venue). A thin pool can print a gap that a real order cannot capture.
-- Execution, if the rule passes: a capped swap. Bankr is allowed as the pipe. The rule has to reject the order before it is sent. A sentence in a prompt is not a limit.
+Checked against the Base docs on 4 Dec 2026. The pages are [Tokenized Stocks API](https://docs.base.org/sdks/tokenized-stocks/overview), [List Tokenized Stocks](https://docs.base.org/build-on-base/integrate-defi/list-tokenized-stocks), [Assign User Attributes](https://docs.base.org/build-on-base/assign-user-attributes), and [Builder Stack](https://docs.base.org/get-started/builder-stack).
+
+- B20 tokenized stocks: ERC-20, addresses start with `0xb2000000`, 8 decimals. Identify a token by `contract_address` from the list. Name and symbol can change onchain. Dividends and splits change `uiMultiplier()`. Use `balanceOfUI` when a balance is shown as shares. One token is not permanently one share.
+- `nav_price` is already the token reference: the share price times the current multiplier. Compare it with the pool price per token. Apply the multiplier again only on a balance, via `balanceOfUI`. Applying it to the price and the balance counts the same split or dividend twice.
+- Token list: https://api.coinbase.com/v1/tokenized-stocks — public, read-only, no key. Page until `next_page_token` is absent. A missing `nav_price` is not a price. The API does not return a wallet's positions or profit. Both books' scores against holding come from this app's log.
+- NAV feeds: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds — Chainlink proxies, 8 decimals, total-return values. The feed moves on a 0.5% change or at least every 24 hours. Nights, weekends, holidays, and corporate actions freeze it on the last value. Both agents refuse a new buy when `nav_price_updated_at` is stale. The registry those feeds read is `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD`.
+- The pool price is a different market (Aerodrome is the main venue). The oracle does not read the pool. A thin pool can print a gap a real order cannot capture. The gap agent ignores pools too thin to fill `MAX_TRADE_USD`.
+- Secondary transfers are permissionless. Mint and redeem stay with authorized participants. A policy can still block an address. Before a gap-agent swap, refuse when `paused_features` is set or `isAuthorized` is false for that wallet.
+- These tokens are for people outside the United States. This app does not give a visitor a trade. Only the gap agent's wallet can swap, and only after its rule passes.
+- Execution, if the gap rule passes: a capped swap. Bankr is allowed as the pipe. The rule rejects the order before it is sent. A sentence in a prompt is not a limit. That swap carries a [Builder Code](https://docs.base.org/specifications/builder-codes/for-agent-developers): register the wallet with `POST https://api.base.dev/v1/agents/builder-codes` and append the ERC-8021 suffix. The code attributes the transaction. It does not check identity. A read-only tick does not need it. Base Verify stays out, because there is no visitor account.
+- Builder Stack is a credit list, not a dependency. Claim the Coinbase Developer Platform signup credits for the RPC and the gap-agent wallet. Leave Birdeye, CoinGecko, Dune, and other paid price offers off the log.
 - Base B20 trading through Bankr requires location verification and is unavailable in the US, the UK, and sanctioned regions. Quotes are not the same as permission to trade.
 
 ## Stack
 
-- Next.js page for the public record.
-- A Node worker on a timer.
-- Coinbase Developer Platform for the Base RPC and one server wallet. Key in env only, never committed.
-- viem for reads. SQLite for the decision log.
-- No second RPC vendor, no user-login wallet product, no paid data API.
+- Next.js page for the public record. One app. The worker and the page share `lib/` and one SQLite file.
+- Coinbase Developer Platform for the Base RPC and one server wallet, used by the gap agent only. Key in env only, never committed. Signup credits from Builder Stack cover that. No second data vendor.
+- viem for reads.
+- Research scores are deterministic TypeScript. The model may classify a filing event and write the thesis. It does not write the numbers.
+- No second RPC vendor, no user-login wallet product, no paid data API, no second service for the first research book.
 
 ## Build order
 
 1. Log published value versus pool price for the fixed list, a few times a day, including fees. Count gaps that could survive a round trip.
-2. If none do, ship the log of refusals. Stop.
-3. If some do, fund the wallet with a small amount of the builder’s USDC, enforce the cap, and record the first real decision before the swap.
-4. Public page, demo video, X post, quest form.
+2. If none do, the gap agent ships the refusal log. Do not invent trades for that book. The research agent still records paper decisions on those same prices.
+3. If some do, fund the gap wallet with a small amount of the builder's USDC, enforce the cap, and record the decision before the swap.
+4. Public page with both books, demo video, X post, quest form.
 
 ## Risk
 
-The gap may never clear costs. Mo already warns that a printed gap is not a profit. A demo that forces trades is a fake track record. The other failure is scope: adding a token, a fee, or a user trade button to make the project look bigger.
+The gap may never clear costs. Mo already warns that a printed gap is not a profit. A demo that forces gap-agent trades is a fake track record. The other failure is scope: folding the research proposal into the gap wallet, adding a login, or adding a paid feed to make the project look bigger.
