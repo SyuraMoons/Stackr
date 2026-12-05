@@ -39,9 +39,9 @@ How the two prices come apart is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ## Status
 
-Built: the published value (Coinbase token list) and the Aerodrome pool price are read. A shared worker logs a gap-agent buy, sell, or refuse signal per watched stock every tick. Wallet connect works and shows that wallet's USDC.
+Built: the published value (Coinbase token list) and the Aerodrome pool price are read. A shared worker logs a gap-agent buy, sell, or refuse signal per watched stock every tick. Wallet connect works and shows that wallet's USDC. Sign-in is a signed message checked on the server. The US check, agent wallets (create, deposit address, balance, withdraw), and the signing guard are built; no agent trades yet.
 
-Not built: sign-in, the US check, agent wallets, deposits, swaps, withdrawals, per-visitor books, and the research agent. The order of work is [BUILD_PLAN.md](BUILD_PLAN.md). Hackathon notes are in [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). The page follows [FRONTEND.md](FRONTEND.md).
+Not built: swaps by the agents, deposit tracking in the ledger, per-visitor books, and the research agent. The order of work is [BUILD_PLAN.md](BUILD_PLAN.md). Hackathon notes are in [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). The page follows [FRONTEND.md](FRONTEND.md).
 
 ## Run
 

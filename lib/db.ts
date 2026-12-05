@@ -5,7 +5,7 @@ import type { AgentId, AgentWalletRow, DecisionRow, FillRow, LedgerRow } from ".
 
 export type NewDecision = Omit<DecisionRow, "id">;
 export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt"> & { createdAt?: string };
-export type NewLedgerEntry = Omit<LedgerRow, "id">;
+export type NewLedgerEntry = Omit<LedgerRow, "id" | "token"> & { token?: string | null };
 export type NewFill = Omit<FillRow, "id">;
 
 let database: DatabaseSync | null = null;
@@ -67,6 +67,18 @@ export function openDatabase(path: string): DatabaseSync {
       recorded_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS eligibility (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner TEXT NOT NULL,
+      attested_not_us INTEGER NOT NULL,
+      country TEXT,
+      allowed INTEGER NOT NULL,
+      sticky INTEGER NOT NULL DEFAULT 0,
+      reason TEXT,
+      recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS eligibility_owner ON eligibility (owner);
+
     CREATE TABLE IF NOT EXISTS fills (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       wallet_id INTEGER NOT NULL REFERENCES agent_wallets (id),
@@ -81,7 +93,56 @@ export function openDatabase(path: string): DatabaseSync {
       recorded_at TEXT NOT NULL
     );
   `);
+  const ledgerColumns = new Set(
+    (database.prepare("PRAGMA table_info(ledger)").all() as { name: string }[]).map((column) => column.name),
+  );
+  // Which token moved. Null means USDC, which is all the first rows held.
+  if (!ledgerColumns.has("token_address")) database.exec("ALTER TABLE ledger ADD COLUMN token_address TEXT");
   return database;
+}
+
+export type NewEligibility = {
+  owner: string;
+  attestedNotUs: boolean;
+  country: string | null;
+  allowed: boolean;
+  /** A US finding. Once stored, this owner is refused every time. */
+  sticky: boolean;
+  reason: string | null;
+  recordedAt?: string;
+};
+
+/** Every eligibility check is stored, refusals included. */
+export function insertEligibility(path: string, row: NewEligibility): void {
+  openDatabase(path)
+    .prepare(
+      `INSERT INTO eligibility (owner, attested_not_us, country, allowed, sticky, reason, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.owner.toLowerCase(),
+      row.attestedNotUs ? 1 : 0,
+      row.country,
+      row.allowed ? 1 : 0,
+      row.sticky ? 1 : 0,
+      row.reason,
+      row.recordedAt ?? new Date().toISOString(),
+    );
+}
+
+/** True when this owner was ever refused for a US finding. */
+export function hasStickyRefusal(path: string, owner: string): boolean {
+  const row = openDatabase(path)
+    .prepare("SELECT 1 AS hit FROM eligibility WHERE owner = ? AND sticky = 1 LIMIT 1")
+    .get(owner.toLowerCase());
+  return row !== undefined;
+}
+
+export function eligibilityForOwner(path: string, owner: string): { allowed: boolean; country: string | null; reason: string | null }[] {
+  const rows = openDatabase(path)
+    .prepare("SELECT allowed, country, reason FROM eligibility WHERE owner = ? ORDER BY id DESC")
+    .all(owner.toLowerCase()) as { allowed: number; country: string | null; reason: string | null }[];
+  return rows.map((row) => ({ allowed: row.allowed === 1, country: row.country, reason: row.reason }));
 }
 
 export function insertDecision(path: string, row: NewDecision): void {
@@ -267,10 +328,17 @@ export function insertLedgerEntry(path: string, entry: NewLedgerEntry): boolean 
   const db = openDatabase(path);
   const result = db
     .prepare(
-      `INSERT OR IGNORE INTO ledger (wallet_id, kind, amount, tx_hash, recorded_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO ledger (wallet_id, kind, amount, tx_hash, recorded_at, token_address)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .run(entry.walletId, entry.kind, entry.amount, entry.txHash.toLowerCase(), entry.recordedAt);
+    .run(
+      entry.walletId,
+      entry.kind,
+      entry.amount,
+      entry.txHash.toLowerCase(),
+      entry.recordedAt,
+      entry.token ? entry.token.toLowerCase() : null,
+    );
   return Number(result.changes) > 0;
 }
 
@@ -281,6 +349,7 @@ type StoredLedger = {
   amount: number;
   tx_hash: string;
   recorded_at: string;
+  token_address: string | null;
 };
 
 export function ledgerForWallet(path: string, walletId: number): LedgerRow[] {
@@ -293,6 +362,7 @@ export function ledgerForWallet(path: string, walletId: number): LedgerRow[] {
     walletId: row.wallet_id,
     kind: row.kind,
     amount: BigInt(row.amount),
+    token: row.token_address,
     txHash: row.tx_hash,
     recordedAt: row.recorded_at,
   }));

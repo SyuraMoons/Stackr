@@ -7,7 +7,10 @@ import {
   agentWalletFor,
   decisionsForSymbol,
   fillsForWallet,
+  eligibilityForOwner,
+  hasStickyRefusal,
   insertAgentWallet,
+  insertEligibility,
   insertDecision,
   insertFill,
   insertLedgerEntry,
@@ -142,4 +145,44 @@ test("decisions keep an owner and agent wallet, and shared rows leave them null"
   assert.equal(mine?.owner, "0xdddddddddddddddddddddddddddddddddddddddd");
   assert.equal(mine?.agentWallet, "0x5555555555555555555555555555555555555555");
   assert.equal(shared?.owner, null);
+});
+
+test("a US refusal sticks to the owner, and other refusals do not", () => {
+  const path = freshPath();
+  const owner = "0xEEEEeeeeEEEEeeeeEEEEeeeeEEEEeeeeEEEEeeee";
+  assert.equal(hasStickyRefusal(path, owner), false);
+
+  insertEligibility(path, { owner, attestedNotUs: false, country: "ID", allowed: false, sticky: false, reason: "no tick" });
+  assert.equal(hasStickyRefusal(path, owner), false);
+
+  insertEligibility(path, { owner, attestedNotUs: true, country: "US", allowed: false, sticky: true, reason: "US" });
+  assert.equal(hasStickyRefusal(path, owner.toLowerCase()), true);
+  assert.equal(hasStickyRefusal(path, "0x1212121212121212121212121212121212121212"), false);
+  assert.deepEqual(
+    eligibilityForOwner(path, owner).map((row) => row.allowed),
+    [false, false],
+  );
+});
+
+test("ledger rows remember which token moved", () => {
+  const path = freshPath();
+  const wallet = insertAgentWallet(path, {
+    owner: "0xFFFFffffFFFFffffFFFFffffFFFFffffFFFFffff",
+    agent: "gap",
+    address: "0x7777777777777777777777777777777777777777",
+    cdpName: "sx-gap-token-test",
+    network: "base",
+  });
+  insertLedgerEntry(path, { walletId: wallet.id, kind: "withdrawal", amount: 1n, txHash: "0xaaa1", recordedAt: "2026-12-05T10:00:00.000Z" });
+  insertLedgerEntry(path, {
+    walletId: wallet.id,
+    kind: "withdrawal",
+    amount: 2n,
+    token: "0xB20000000000000000000078ee7ce2fE4908108C",
+    txHash: "0xaaa2",
+    recordedAt: "2026-12-05T10:01:00.000Z",
+  });
+  const [stock, usdc] = ledgerForWallet(path, wallet.id);
+  assert.equal(stock?.token, "0xb20000000000000000000078ee7ce2fe4908108c");
+  assert.equal(usdc?.token, null);
 });

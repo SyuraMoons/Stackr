@@ -36,8 +36,10 @@ export type LedgerRow = {
   id: number;
   walletId: number;
   kind: "deposit" | "withdrawal";
-  /** USDC base units (6 decimals). */
+  /** Base units of `token`: 6 decimals for USDC, 8 for a stock token. */
   amount: bigint;
+  /** Lowercased token address, or null for USDC. */
+  token: string | null;
   txHash: string;
   recordedAt: string;
 };
