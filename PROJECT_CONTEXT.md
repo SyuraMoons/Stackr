@@ -82,12 +82,13 @@ Checked against the Base docs on 4 Dec 2026: [Tokenized Stocks API](https://docs
 - Coinbase Developer Platform: server wallets for the agent wallets, and optionally the RPC. Keys in `.env.local` only.
 - viem for reads and for building the swap.
 - Sign-in with the connected wallet (signed message). The session cookie holds a verified address, not a claimed one.
-- Research scores are deterministic TypeScript. A Claude model classifies filing events and writes the thesis (`ANTHROPIC_API_KEY`).
+- Research scores are deterministic TypeScript. A model through OpenRouter (`OPENROUTER_API_KEY`, slug in `OPENROUTER_MODEL`, default `anthropic/claude-haiku-5.5`) classifies 8-K events and writes a note under a decision. It never sets a score or a gate.
+- Research data: SEC EDGAR company facts and filings (`SEC_USER_AGENT`), and Tiingo end-of-day candles of the underlying stock (`TIINGO_API_KEY`).
 - No paid data API, no second service.
 
 ## Risk
 
-- **Time.** Sign-in, agent wallets, swaps, withdrawals, and the research agent are all unbuilt, with 7 days left. Build order in [BUILD_PLAN.md](BUILD_PLAN.md) puts one real round trip first.
+- **Time.** Everything is in code, but no real funded swap has run yet and the research agent has not been checked against live data. Build order in [BUILD_PLAN.md](BUILD_PLAN.md) puts one real round trip first.
 - **The gap may never clear costs.** Then the gap agent's honest treasury is its starting USDC and a refusal log. Do not force trades.
 - **Custody.** A bug in the signing guard loses a visitor's money. Keep the cap small, keep the guard simple and tested, and say on the page that this is a hackathon build.
 - **Losing to holding.** Either agent may underperform buy-and-hold. Show it.

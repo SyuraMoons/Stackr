@@ -18,7 +18,7 @@ function row(id: number, kind: DecisionRow["kind"], recordedAt: string): Decisio
 }
 
 test("an empty book summarizes to zeros and no last row", () => {
-  assert.deepEqual(summarizeBook([]), { total: 0, buy: 0, sell: 0, refuse: 0, last: null });
+  assert.deepEqual(summarizeBook([]), { total: 0, buy: 0, sell: 0, refuse: 0, wait: 0, last: null });
 });
 
 test("counts each kind and finds the latest row", () => {
@@ -27,19 +27,22 @@ test("counts each kind and finds the latest row", () => {
     row(2, "refuse", "2026-01-03T00:00:00Z"),
     row(3, "sell", "2026-01-02T00:00:00Z"),
     row(4, "refuse", "2026-01-01T12:00:00Z"),
+    row(5, "wait", "2026-01-01T13:00:00Z"),
   ];
   const summary = summarizeBook(rows);
-  assert.equal(summary.total, 4);
+  assert.equal(summary.total, 5);
+  assert.equal(summary.wait, 1);
   assert.equal(summary.buy, 1);
   assert.equal(summary.sell, 1);
   assert.equal(summary.refuse, 2);
   assert.equal(summary.last?.id, 2);
 });
 
-test("status follows the pool reader and the research build", () => {
+test("status follows the pool reader, for both agents", () => {
   assert.equal(statusWord(agentStatus("gap", false)), "Live");
   assert.equal(statusWord(agentStatus("gap", true)), "Pool not wired");
-  assert.equal(statusWord(agentStatus("research", false)), "Not built yet");
+  assert.equal(statusWord(agentStatus("research", false)), "Live");
+  assert.equal(statusWord(agentStatus("research", true)), "Pool not wired");
 });
 
 test("finds an agent by id and rejects unknown ids", () => {

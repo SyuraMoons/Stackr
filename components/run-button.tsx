@@ -4,11 +4,12 @@ import { useSession } from "@/components/session";
 import type { AgentId } from "@/lib/agents";
 
 export function RunButton({ agent, runnable }: { agent: AgentId; runnable: boolean }) {
-  const { session, busy, note, connect, run } = useSession();
+  const { session, busy, note, runNote, connect, run } = useSession();
+  const shown = session ? (runNote?.agent === agent ? runNote.text : null) : note;
 
   if (!runnable) {
     return (
-      <p className="soft run-note">This agent is specified and not built, so it cannot run yet.</p>
+      <p className="soft run-note">This agent cannot be run from here.</p>
     );
   }
 
@@ -23,9 +24,9 @@ export function RunButton({ agent, runnable }: { agent: AgentId; runnable: boole
       >
         {session ? "Run" : "Connect to run"}
       </button>
-      {note && agent === "gap" ? (
+      {shown ? (
         <p className="soft run-note" role="status">
-          {note}
+          {shown}
         </p>
       ) : null}
     </>
@@ -38,7 +39,7 @@ export function ConnectBanner() {
   if (session) return null;
   return (
     <section className="banner" aria-label="Connect a wallet">
-      <p>Connect a Base wallet to run the agents on its USDC. Each address keeps its own books.</p>
+      <p>Connect a Base wallet to create your own agent wallets. Each agent trades from its own funded wallet, and each address keeps its own books.</p>
       <button
         type="button"
         className="action"

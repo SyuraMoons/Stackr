@@ -79,9 +79,35 @@ export function formatAmount(value: string): string | null {
   return trimmed.length > 0 ? `${grouped}.${trimmed}` : grouped;
 }
 
-export function txUrl(hash: string): string | null {
+/** Where a transaction is shown, per network the agent wallets can live on. */
+export const EXPLORER_TX: Record<string, string> = {
+  base: "https://basescan.org/tx/",
+  "base-sepolia": "https://sepolia.basescan.org/tx/",
+};
+
+export function txUrl(hash: string, network = "base"): string | null {
   if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return null;
-  return `https://basescan.org/tx/${hash}`;
+  return `${EXPLORER_TX[network] ?? EXPLORER_TX.base}${hash}`;
+}
+
+/** A 0 to 100 score to one decimal. Unknown is a word, never a zero. */
+export function formatScore(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "Unknown";
+  return value.toFixed(1);
+}
+
+/** A fraction as a percent with one decimal, 0.812 -> "81.2%". Null when unknown. */
+export function formatPercent(fraction: number | null): string | null {
+  if (fraction === null || !Number.isFinite(fraction)) return null;
+  const body = Math.abs(fraction * 100).toFixed(1);
+  return fraction < 0 ? `\u2212${body}%` : `${body}%`;
+}
+
+/** Dollars with two decimals. A negative uses the minus sign. Null when unknown. */
+export function formatUsd(value: number | null): string | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  const body = Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return value < 0 ? `\u2212$${body}` : `$${body}`;
 }
 
 /** How far a gap is toward the threshold, 0 to 1. Direction does not matter. Null when there is no gap. */

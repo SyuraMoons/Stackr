@@ -13,7 +13,7 @@ Keep: the published value, the pool price, the gap rule, the round-trip cost che
 
 One Next.js app. The page and the worker share `lib/` and one SQLite file. No second service.
 
-**Status, 5 Dec 2026.** Prices are read and logged (published value, Aerodrome pool price, round-trip cost). Wallet connect and the USDC read work. Everything below phase 1 is not started. Deadline 12 Dec, 23:59 UTC.
+**Status, 5 Dec 2026.** Phases 1 to 6 are in code. Still open: one real funded swap (phase 4), and checking the research agent's figures against live SEC and Tiingo data (phase 5). Deadline 12 Dec, 23:59 UTC.
 
 ## Phase 1 — prices (in code)
 
@@ -58,17 +58,19 @@ Swap path, as built (found by reading the chain, not by assumption):
 
 Spec: [RESEARCH_AGENT.md](RESEARCH_AGENT.md). Start in parallel with phase 3 if a second person is free.
 
-Done when a funded research-agent wallet holds NVDAc bought on a passing score, the scores are reproducible from fixtures, and a failed gate cannot be overridden by the model.
+Built in `lib/research/`: `facts.ts` (the eight figures), `indicators.ts`, `candles.ts`, `score.ts`, `decide.ts`, `llm.ts`, `events.ts`, `report.ts`, and `runResearch.ts`, which reuses `executeDecision` from `lib/runAgent.ts`. Tests use synthetic fixtures.
+
+Done when a funded research-agent wallet holds NVDAc bought on a passing score, the figures match the latest 10-Q when checked by hand (`npm run research:report`), and a failed gate cannot be overridden by the model.
 
 - Pure TypeScript scoring with tests. The model is not in those functions.
-- SEC EDGAR facts for the eight fundamentals. One free daily-price source, chosen on day one.
-- A Claude model classifies filing events and writes the thesis (`ANTHROPIC_API_KEY`). It does not see or change the gates.
+- SEC EDGAR facts for the eight fundamentals. Daily prices from Tiingo's free end-of-day API (split-adjusted; the stored history is replaced if Tiingo restates it).
+- A model through OpenRouter (`OPENROUTER_API_KEY`) classifies 8-K events and writes a note after the decision. Its output is validated against a strict shape and clamped. It does not see or change the gates.
 - Same swap path and same signing guard as the gap agent.
 - If time runs out: ship fundamentals and technicals with sentiment marked unknown, and say that unknown sentiment blocks a new buy. Do not drop the gate to make a buy happen.
 
 ## Phase 6 — the treasury page
 
-Done when a signed-in visitor sees, per agent wallet: USDC in, USDC out, stocks held as shares (`balanceOfUI`), every decision with its reason, every hash, and the result against buying the same stocks on day one and holding.
+Built: `/agents/[id]` reads `/api/wallets/[agent]/treasury`, which scans deposits first (`lib/deposits.ts`) and computes the result with `lib/treasury.ts`. Done when a signed-in visitor sees, per agent wallet: USDC in, USDC out, stocks held as shares (`balanceOfUI`), every decision with its reason, every hash, and the result against buying the same stocks on day one and holding.
 
 Visual design is [FRONTEND.md](FRONTEND.md). Do not invent a second palette.
 

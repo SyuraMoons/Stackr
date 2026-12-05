@@ -2,8 +2,12 @@ import "./env";
 import { loadConfig, type Config } from "../lib/config";
 import { insertDecision, walletsForNetwork } from "../lib/db";
 import { errorText, evaluate, readMarket, rowFor } from "../lib/market";
-import { runAgent } from "../lib/runAgent";
+import { realResearchDeps } from "../lib/research/deps";
+import { memoizedReports } from "../lib/research/report";
+import { runResearch } from "../lib/research/runResearch";
+import { runAgent, type RunReport } from "../lib/runAgent";
 import { realRunDeps } from "../lib/runDeps";
+import type { AgentWalletRow } from "../lib/types";
 
 let warnedBuilderCode = false;
 
@@ -32,27 +36,36 @@ export async function tick(): Promise<number> {
 }
 
 async function runWallets(config: Config, market: Awaited<ReturnType<typeof readMarket>>): Promise<void> {
-  const wallets = walletsForNetwork(config.databasePath, config.network, "gap");
-  if (wallets.length === 0) return;
+  const gapWallets = walletsForNetwork(config.databasePath, config.network, "gap");
+  const researchWallets = walletsForNetwork(config.databasePath, config.network, "research");
+  if (gapWallets.length + researchWallets.length === 0) return;
 
   if (!config.builderCodeSuffix && !warnedBuilderCode) {
     warnedBuilderCode = true;
     console.warn("BUILDER_CODE_SUFFIX is not set, so swaps go out without a Builder Code.");
   }
 
-  const deps = realRunDeps(config);
+  const gapDeps = realRunDeps(config);
+  await each(gapWallets, (wallet) => runAgent(wallet, market, gapDeps));
+
+  // One scored report per name per tick, shared by every research wallet.
+  const researchDeps = researchWallets.length > 0 ? realResearchDeps(config, memoizedReports(config)) : null;
+  if (researchDeps) await each(researchWallets, (wallet) => runResearch(wallet, market, researchDeps));
+}
+
+async function each(wallets: AgentWalletRow[], run: (wallet: AgentWalletRow) => Promise<RunReport>): Promise<void> {
   for (const wallet of wallets) {
     try {
-      const report = await runAgent(wallet, market, deps);
+      const report = await run(wallet);
       if (report.status === "done") {
         const trades = report.outcomes.filter((outcome) => outcome.txHash !== null).length;
-        console.log(`wallet ${wallet.address}: ${report.outcomes.length} decisions, ${trades} sent`);
+        console.log(`${wallet.agent} wallet ${wallet.address}: ${report.outcomes.length} decisions, ${trades} sent`);
       } else {
-        console.log(`wallet ${wallet.address}: ${report.status}`);
+        console.log(`${wallet.agent} wallet ${wallet.address}: ${report.status}`);
       }
     } catch (error) {
       // One wallet failing must not stop the others.
-      console.error(`wallet ${wallet.address} failed: ${errorText(error)}`);
+      console.error(`${wallet.agent} wallet ${wallet.address} failed: ${errorText(error)}`);
     }
   }
 }

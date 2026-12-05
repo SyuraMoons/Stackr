@@ -75,7 +75,7 @@ Components: `NavBar` (`components/nav.tsx`), `StatRow` (`components/stats.tsx`),
 | Pool unwired | A warn dot and "Pool not wired" in the nav and on the Gap card. |
 | Stale published value | The status word "Stale". |
 | Refusal | A normal row, in `--text`. Not an alert. |
-| Research agent | "Not built yet", and Run is replaced by a sentence. |
+| Research agent, no research data | The decision row says "Research data unavailable" and why. It is a Wait, not an error. |
 | Signed in, no agent wallet | The card says what the agent does and offers "Create agent wallet". |
 | Agent wallet, no USDC | The deposit address, the custody sentence, and "Send USDC to start". |
 | US visitor | "Tokenized stocks are not offered to US persons." No agent wallet is created. |

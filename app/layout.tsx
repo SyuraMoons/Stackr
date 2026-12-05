@@ -20,7 +20,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Stackr",
-  description: "Connect a Base wallet and run two agents on the USDC in that wallet.",
+  description: "Connect a Base wallet and fund two agents, each trading its own wallet to build a stock treasury.",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { txUrl } from "@/lib/format";
 
 type Balances = {
   address: string;
@@ -17,10 +18,6 @@ type View =
   | { state: "error"; message: string };
 
 const NETWORK_LABEL: Record<string, string> = { base: "Base", "base-sepolia": "Base Sepolia (test network)" };
-const EXPLORER: Record<string, string> = {
-  base: "https://basescan.org/tx/",
-  "base-sepolia": "https://sepolia.basescan.org/tx/",
-};
 
 async function readError(response: Response): Promise<string> {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -210,7 +207,7 @@ export function AgentWallet({ agent }: { agent: "gap" | "research" }) {
         <ul>
           {hashes.map((hash) => (
             <li key={hash}>
-              <a className="num" href={`${EXPLORER[wallet.network] ?? EXPLORER.base}${hash}`} rel="noreferrer" target="_blank">
+              <a className="num" href={txUrl(hash, wallet.network) ?? "#"} rel="noreferrer" target="_blank">
                 {hash.slice(0, 10)}…
               </a>
             </li>

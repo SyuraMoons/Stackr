@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
-import { GapBook, MarketTable, ResearchBook, StockHeading, UnknownSymbol } from "@/components/record";
+import { MarketTable, StockHeading, UnknownSymbol } from "@/components/record";
 import { RequireSession } from "@/components/session";
+import { AgentBook } from "@/components/treasury";
 import { loadConfig } from "@/lib/config";
 import { latestPerSymbol } from "@/lib/db";
 import { poolReaderIsWired } from "@/lib/quotes";
@@ -57,8 +58,8 @@ export default async function StockPage({ params }: PageProps) {
       )}
       <RequireSession>
         <div className="books">
-          <GapBook rows={[]} showStock={false} empty={error ?? "No decisions yet. Press Run."} />
-          <ResearchBook />
+          <AgentBook agent="gap" symbol={symbol} />
+          <AgentBook agent="research" symbol={symbol} />
         </div>
       </RequireSession>
     </main>

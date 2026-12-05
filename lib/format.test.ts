@@ -15,6 +15,9 @@ import {
   truncateAddress,
   truncateHash,
   txUrl,
+  formatPercent,
+  formatScore,
+  formatUsd,
 } from "./format.ts";
 
 test("joins a watchlist in sentence form", () => {
@@ -100,4 +103,21 @@ test("countdown reads mm:ss and is null once due", () => {
   assert.equal(countdown(last, 300_000, at), "4:00");
   assert.equal(countdown(last, 300_000, at + 300_000), null);
   assert.equal(countdown(null, 300_000, at), null);
+});
+
+test("a transaction link follows the network, and a bad hash has none", () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  assert.equal(txUrl(hash, "base-sepolia"), `https://sepolia.basescan.org/tx/${hash}`);
+  assert.equal(txUrl(hash, "unknown-chain"), `https://basescan.org/tx/${hash}`);
+});
+
+test("scores, percents and dollars say unknown instead of zero", () => {
+  assert.equal(formatScore(63.44), "63.4");
+  assert.equal(formatScore(null), "Unknown");
+  assert.equal(formatPercent(0.812), "81.2%");
+  assert.equal(formatPercent(-0.05), "\u22125.0%");
+  assert.equal(formatPercent(null), null);
+  assert.equal(formatUsd(1234.5), "$1,234.50");
+  assert.equal(formatUsd(-3.2), "\u2212$3.20");
+  assert.equal(formatUsd(null), null);
 });

@@ -16,6 +16,15 @@ export type Config = {
   minGapBps: number;
   maxTradeUsd: number;
   tickMs: number;
+  /** Names the research agent trades. Each needs an entry in lib/research/companies.ts. */
+  researchSymbols: string[];
+  /** Tiingo key for daily candles of the underlying stock. Null until set. */
+  tiingoApiKey: string | null;
+  /** The User-Agent SEC EDGAR requires, with a contact. Null until set. */
+  secUserAgent: string | null;
+  /** OpenRouter key for event classification and the thesis. Null means sentiment is unknown. */
+  openrouterApiKey: string | null;
+  openrouterModel: string;
   /** Signs the login cookie. Null until set; routes that need it refuse to run without it. */
   sessionSecret: string | null;
 };
@@ -42,6 +51,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     minGapBps: numberFrom(env.MIN_GAP_BPS, 100),
     maxTradeUsd: numberFrom(env.MAX_TRADE_USD, 25),
     tickMs: numberFrom(env.TICK_MS, 300_000),
+    researchSymbols: (env.RESEARCH_SYMBOLS ?? "NVDAc")
+      .split(",")
+      .map((symbol) => symbol.trim())
+      .filter(Boolean),
+    tiingoApiKey: env.TIINGO_API_KEY?.trim() || null,
+    secUserAgent: env.SEC_USER_AGENT?.trim() || null,
+    openrouterApiKey: env.OPENROUTER_API_KEY?.trim() || null,
+    openrouterModel: env.OPENROUTER_MODEL?.trim() || "anthropic/claude-haiku-5.5",
     sessionSecret: env.SESSION_SECRET || null,
   };
 }

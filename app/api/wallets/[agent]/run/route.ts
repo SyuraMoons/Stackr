@@ -1,5 +1,7 @@
 import { loadConfig } from "@/lib/config";
 import { readMarket } from "@/lib/market";
+import { realResearchDeps } from "@/lib/research/deps";
+import { runResearch } from "@/lib/research/runResearch";
 import { runAgent } from "@/lib/runAgent";
 import { realRunDeps } from "@/lib/runDeps";
 import { isResponse, jsonError, jsonOk, parseAgent, routeContext, walletOr404 } from "@/lib/walletRoute";
@@ -12,21 +14,23 @@ type Params = { params: Promise<{ agent: string }> };
 
 /**
  * Runs the signed-in owner's agent once, now. The wallet is the session owner's, never one named in
- * the request. It goes through the same `runAgent` as the worker, so the lock and the guard are shared.
+ * the request. It goes through the same `runAgent` or `runResearch` as the worker, so the lock and the guard are shared.
  */
 export async function POST(request: Request, { params }: Params) {
   const context = await routeContext(request, true);
   if (isResponse(context)) return context;
   const agent = parseAgent((await params).agent);
   if (!agent) return jsonError(400, "agent must be gap or research.");
-  if (agent !== "gap") return jsonError(400, "Only the gap agent can run today.");
   const wallet = walletOr404(context, agent);
   if (isResponse(wallet)) return wallet;
 
   const config = loadConfig();
   try {
     const market = await readMarket(config);
-    const report = await runAgent(wallet, market, realRunDeps(config));
+    const report =
+      agent === "gap"
+        ? await runAgent(wallet, market, realRunDeps(config))
+        : await runResearch(wallet, market, realResearchDeps(config));
     if (report.status === "busy") {
       return jsonError(409, "This wallet is already running, or a withdrawal is in progress. Try again in a moment.");
     }
