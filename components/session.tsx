@@ -152,7 +152,7 @@ async function ensureBase(provider: Eip1193): Promise<"ok" | "rejected" | "faile
 
 type RunResponse = {
   error?: string;
-  outcomes?: { symbol: string; kind: "buy" | "sell" | "refuse"; reason: string; txHash: string | null }[];
+  outcomes?: { symbol: string; kind: "buy" | "sell" | "refuse" | "wait"; reason: string; txHash: string | null }[];
 };
 
 /** One line for the note under the Run button: what was sent, or why nothing was. */
@@ -171,6 +171,8 @@ export type SessionValue = {
   balance: { text: string; numeric: boolean } | null;
   busy: boolean;
   note: string | null;
+  /** The result of the last Run, and which agent it belongs to, so it shows under that agent only. */
+  runNote: { agent: AgentId; text: string } | null;
   /** True when the wallet is on a chain other than Base. */
   wrongChain: boolean;
   connect: () => Promise<void>;
@@ -224,6 +226,7 @@ export function SessionProvider({
   );
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [runNote, setRunNote] = useState<{ agent: AgentId; text: string } | null>(null);
   const generation = useRef(0);
   const address = session?.address ?? null;
 
@@ -398,17 +401,18 @@ export function SessionProvider({
   async function run(agent: AgentId) {
     if (!session) return;
     setNote(null);
+    setRunNote(null);
     setBusy(true);
     try {
       const response = await fetch(`/api/wallets/${agent}/run`, { method: "POST" });
       const body = (await response.json().catch(() => null)) as RunResponse | null;
       if (!response.ok) {
-        setNote(body?.error ?? "The run could not finish.");
+        setRunNote({ agent, text: body?.error ?? "The run could not finish." });
         return;
       }
-      setNote(summarizeRun(body?.outcomes ?? []));
+      setRunNote({ agent, text: summarizeRun(body?.outcomes ?? []) });
     } catch {
-      setNote("Could not reach the server.");
+      setRunNote({ agent, text: "Could not reach the server." });
     } finally {
       setBusy(false);
     }
@@ -418,6 +422,7 @@ export function SessionProvider({
     generation.current += 1;
     setSession(null);
     setNote(null);
+    setRunNote(null);
     void signOut();
   }
 
@@ -427,6 +432,7 @@ export function SessionProvider({
     balance,
     busy,
     note,
+    runNote,
     wrongChain: session ? !session.chainOk : false,
     connect,
     disconnect,

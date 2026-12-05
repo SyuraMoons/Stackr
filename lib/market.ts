@@ -112,7 +112,7 @@ export function evaluate(snapshot: MarketSnapshot, holdings?: Holdings): Evaluat
 /** A decision row for a symbol. Pass owner and wallet for a per-wallet row; leave them out for a market row. */
 export function rowFor(
   snapshot: MarketSnapshot,
-  evaluation: Evaluation,
+  evaluation: { kind: DecisionRow["kind"]; gapBps: number | null; reason: string },
   recordedAt: string,
   who?: { owner: string; agentWallet: string },
 ): Omit<DecisionRow, "id"> {

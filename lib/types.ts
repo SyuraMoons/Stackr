@@ -5,7 +5,8 @@ export type DecisionRow = {
   published: number | null;
   pool: number | null;
   gapBps: number | null;
-  kind: "buy" | "sell" | "refuse";
+  /** `wait` is the research agent's answer when a gate fails. The gap agent only writes buy, sell, or refuse. */
+  kind: "buy" | "sell" | "refuse" | "wait";
   reason: string;
   txHash: string | null;
   contractAddress?: string | null;
@@ -30,6 +31,8 @@ export type AgentWalletRow = {
   cdpName: string;
   network: string;
   createdAt: string;
+  /** Last block whose USDC transfers were scanned for deposits. Null until the first scan. */
+  scannedBlock: number | null;
 };
 
 export type LedgerRow = {
@@ -59,4 +62,29 @@ export type FillRow = {
   gasCostWei: bigint | null;
   txHash: string;
   recordedAt: string;
+};
+
+export type GateResult = {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+};
+
+/** What the research agent stored next to a decision row (RESEARCH_AGENT.md, "What a row stores"). */
+export type ResearchRow = {
+  decisionId: number;
+  fcs: number;
+  tcs: number;
+  /** Null when sentiment is unknown, which blocks a new buy. */
+  ss: number | null;
+  ids: number;
+  /** Share of the composite's weight that was observed, 0 to 1. */
+  coverage: number;
+  gates: GateResult[];
+  /** What the scores proposed before the gates and the execution check had their say. */
+  proposed: "buy" | "sell" | "wait";
+  /** Written after the decision was final. It never feeds back into a score or a gate. */
+  thesis: string | null;
+  filingIds: string[];
 };

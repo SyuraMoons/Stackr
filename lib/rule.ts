@@ -85,7 +85,7 @@ export function decide(input: RuleInput): Decision {
 }
 
 /** Tokens to sell: all that are held, up to the cap's worth at the pool price. Null when that is dust. */
-function sellAmount(holdings: Holdings, poolPrice: number): bigint | null {
+export function sellAmount(holdings: Holdings, poolPrice: number): bigint | null {
   const priceMicro = BigInt(Math.round(poolPrice * 1_000_000));
   if (priceMicro <= 0n || holdings.tokenRaw <= 0n) return null;
   const unit = 10n ** BigInt(holdings.tokenDecimals);

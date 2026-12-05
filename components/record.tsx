@@ -4,7 +4,9 @@ import {
   decisionTone,
   decisionWord,
   formatGap,
+  formatPercent,
   formatPrice,
+  formatScore,
   formatPriceShort,
   gapStatus,
   formatTime,
@@ -12,7 +14,7 @@ import {
   truncateHash,
   txUrl,
 } from "@/lib/format";
-import type { DecisionRow } from "@/lib/types";
+import type { DecisionRow, ResearchRow } from "@/lib/types";
 
 export function Crumbs({ trail }: { trail: { label: string; href?: string }[] }) {
   return (
@@ -137,7 +139,7 @@ function visibleColumns(rows: DecisionRow[], showStock: boolean): Column[] {
     if (column === "published") return rows.some((row) => row.published !== null);
     if (column === "pool") return rows.some((row) => row.pool !== null);
     if (column === "gap") return rows.some((row) => row.gapBps !== null);
-    if (column === "tx") return rows.some((row) => row.txHash !== null);
+    if (column === "tx") return rows.some((row) => row.txHash !== null || row.kind === "buy" || row.kind === "sell");
     return true;
   });
 }
@@ -147,11 +149,13 @@ export function GapBook({
   showStock,
   empty,
   truncatedNote,
+  network,
 }: {
   rows: DecisionRow[];
   showStock: boolean;
   empty: string;
   truncatedNote?: string | null;
+  network?: string;
 }) {
   const shown = visibleColumns(rows, showStock);
   return (
@@ -180,7 +184,7 @@ export function GapBook({
                     data-label={columnLabel[column]}
                     className={cellClass(column, row.kind)}
                   >
-                    <Cell column={column} row={row} linkStock={showStock} />
+                    <Cell column={column} row={row} linkStock={showStock} network={network} />
                   </td>
                 ))}
               </tr>
@@ -192,13 +196,85 @@ export function GapBook({
   );
 }
 
-export function ResearchBook() {
+export function ResearchBook({
+  rows,
+  reports,
+  empty,
+  showStock = true,
+  network,
+}: {
+  rows: DecisionRow[];
+  reports: Record<string, ResearchRow>;
+  empty: string;
+  showStock?: boolean;
+  network?: string;
+}) {
   return (
     <section className="book" aria-labelledby="research-heading">
       <h2 id="research-heading">Research</h2>
-      <p className="book-line">Paper book</p>
-      <p>The research book is specified and not written yet.</p>
+      <p className="book-line">This wallet</p>
+      {rows.length === 0 ? <p className="soft">{empty}</p> : null}
+      {rows.length > 0 ? (
+        <table className="ledger">
+          <thead>
+            <tr>
+              <th scope="col">When</th>
+              {showStock ? <th scope="col">Stock</th> : null}
+              <th scope="col">Decision</th>
+              <th scope="col">Proposed</th>
+              <th scope="col" className="num">IDS</th>
+              <th scope="col" className="num">Premium</th>
+              <th scope="col">Why</th>
+              <th scope="col">Transaction</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const report = reports[String(row.id)] ?? null;
+              return (
+                <tr key={row.id}>
+                  <td data-label="When">{formatTime(row.recordedAt)}</td>
+                  {showStock ? <td data-label="Stock">{row.symbol}</td> : null}
+                  <td data-label="Decision" className={`decision ${decisionTone(row.kind)}`}>{decisionWord(row.kind)}</td>
+                  <td data-label="Proposed">{report ? decisionWord(report.proposed) : "Not scored"}</td>
+                  <td data-label="IDS" className="num">{report ? formatScore(report.ids) : "No score"}</td>
+                  <td data-label="Premium" className="num">{formatGap(row.gapBps) ?? "No gap"}</td>
+                  <td data-label="Why">
+                    {row.reason}
+                    {report ? <ReportDetail report={report} /> : null}
+                  </td>
+                  <td data-label="Transaction">
+                    <TxLink hash={row.txHash} pending={row.kind === "buy" || row.kind === "sell"} network={network} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : null}
     </section>
+  );
+}
+
+/** The scores, every gate with its result, the note, and the filings behind the figures. */
+function ReportDetail({ report }: { report: ResearchRow }) {
+  return (
+    <details>
+      <summary>Scores and gates</summary>
+      <p className="num">
+        FCS {formatScore(report.fcs)} · TCS {formatScore(report.tcs)} · SS {formatScore(report.ss)} · IDS {formatScore(report.ids)} ·
+        Coverage {formatPercent(report.coverage) ?? "Unknown"}
+      </p>
+      <ul>
+        {report.gates.map((gate) => (
+          <li key={gate.id}>
+            {gate.passed ? "Pass" : "Fail"}: {gate.label}. <span className="soft">{gate.detail}</span>
+          </li>
+        ))}
+      </ul>
+      {report.thesis ? <p className="soft">Note, written after the decision: {report.thesis}</p> : null}
+      {report.filingIds.length > 0 ? <p className="soft num">Filings: {report.filingIds.join(", ")}</p> : null}
+    </details>
   );
 }
 
@@ -240,10 +316,12 @@ function Cell({
   column,
   row,
   linkStock,
+  network,
 }: {
   column: Column;
   row: DecisionRow;
   linkStock: boolean;
+  network?: string;
 }) {
   if (column === "when") return formatTime(row.recordedAt);
   if (column === "stock") {
@@ -266,12 +344,13 @@ function Cell({
   if (column === "pool") return formatPrice(row.pool) ?? "No pool price";
   if (column === "gap") return formatGap(row.gapBps);
   if (column === "why") return row.reason;
-  return <TxLink hash={row.txHash} />;
+  return <TxLink hash={row.txHash} pending={row.kind === "buy" || row.kind === "sell"} network={network} />;
 }
 
-function TxLink({ hash }: { hash: string | null }) {
-  if (!hash) return null;
-  const href = txUrl(hash);
+/** A hash links only when the log has one. A trade written before its swap lands shows Pending. */
+export function TxLink({ hash, pending = false, network }: { hash: string | null; pending?: boolean; network?: string }) {
+  if (!hash) return pending ? <span className="soft">Pending</span> : null;
+  const href = txUrl(hash, network);
   if (!href) return <span className="hash">{hash}</span>;
   return (
     <a className="hash" href={href} aria-label={`Transaction ${hash}`}>

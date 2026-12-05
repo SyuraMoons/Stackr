@@ -1,10 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AgentId, AgentWalletRow, DecisionRow, FillRow, LedgerRow } from "./types";
+import type { AgentId, AgentWalletRow, DecisionRow, FillRow, GateResult, LedgerRow, ResearchRow } from "./types";
 
 export type NewDecision = Omit<DecisionRow, "id">;
-export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt"> & { createdAt?: string };
+export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt" | "scannedBlock"> & { createdAt?: string; scannedBlock?: number | null };
 export type NewLedgerEntry = Omit<LedgerRow, "id" | "token"> & { token?: string | null };
 export type NewFill = Omit<FillRow, "id">;
 
@@ -104,6 +104,60 @@ export function openDatabase(path: string): DatabaseSync {
   );
   // Which token moved. Null means USDC, which is all the first rows held.
   if (!ledgerColumns.has("token_address")) database.exec("ALTER TABLE ledger ADD COLUMN token_address TEXT");
+
+  // Deposits are found by scanning USDC transfers. This is the last block already scanned.
+  const walletColumns = new Set(
+    (database.prepare("PRAGMA table_info(agent_wallets)").all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!walletColumns.has("scanned_block")) database.exec("ALTER TABLE agent_wallets ADD COLUMN scanned_block INTEGER");
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS research_reports (
+      decision_id INTEGER PRIMARY KEY REFERENCES decisions (id),
+      fcs REAL NOT NULL,
+      tcs REAL NOT NULL,
+      ss REAL,
+      ids REAL NOT NULL,
+      coverage REAL NOT NULL,
+      gates_json TEXT NOT NULL,
+      proposed TEXT NOT NULL,
+      thesis TEXT,
+      filing_ids_json TEXT NOT NULL,
+      inputs_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sec_cache (
+      url TEXT PRIMARY KEY,
+      fetched_at INTEGER NOT NULL,
+      body TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS candles (
+      symbol TEXT NOT NULL,
+      date TEXT NOT NULL,
+      open REAL NOT NULL,
+      high REAL NOT NULL,
+      low REAL NOT NULL,
+      close REAL NOT NULL,
+      volume REAL NOT NULL,
+      PRIMARY KEY (symbol, date)
+    );
+
+    CREATE TABLE IF NOT EXISTS event_classes (
+      accession TEXT PRIMARY KEY,
+      symbol TEXT NOT NULL,
+      filed_at TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      specificity REAL NOT NULL,
+      adverse INTEGER NOT NULL,
+      resolves_json TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      model TEXT NOT NULL,
+      classified_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS event_classes_symbol ON event_classes (symbol, filed_at);
+  `);
   return database;
 }
 
@@ -311,6 +365,7 @@ type StoredWallet = {
   cdp_name: string;
   network: string;
   created_at: string;
+  scanned_block: number | null;
 };
 
 function toWallet(row: StoredWallet): AgentWalletRow {
@@ -322,6 +377,7 @@ function toWallet(row: StoredWallet): AgentWalletRow {
     cdpName: row.cdp_name,
     network: row.network,
     createdAt: row.created_at,
+    scannedBlock: row.scanned_block,
   };
 }
 
@@ -330,8 +386,8 @@ export function insertAgentWallet(path: string, wallet: NewAgentWallet): AgentWa
   const db = openDatabase(path);
   const owner = wallet.owner.toLowerCase();
   db.prepare(
-    `INSERT OR IGNORE INTO agent_wallets (owner, agent, address, cdp_name, network, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO agent_wallets (owner, agent, address, cdp_name, network, created_at, scanned_block)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     owner,
     wallet.agent,
@@ -339,6 +395,7 @@ export function insertAgentWallet(path: string, wallet: NewAgentWallet): AgentWa
     wallet.cdpName,
     wallet.network,
     wallet.createdAt ?? new Date().toISOString(),
+    wallet.scannedBlock ?? null,
   );
   const stored = agentWalletFor(path, owner, wallet.agent, wallet.network);
   if (!stored) throw new Error("agent wallet was not stored");
@@ -491,5 +548,235 @@ export function fillsForWallet(path: string, walletId: number): FillRow[] {
     gasCostWei: row.gas_cost_wei === null ? null : BigInt(row.gas_cost_wei),
     txHash: row.tx_hash,
     recordedAt: row.recorded_at,
+  }));
+}
+
+/** Moves the deposit scan forward. Never backwards. */
+export function setScannedBlock(path: string, walletId: number, block: number): void {
+  openDatabase(path)
+    .prepare("UPDATE agent_wallets SET scanned_block = ? WHERE id = ? AND (scanned_block IS NULL OR scanned_block < ?)")
+    .run(block, walletId, block);
+}
+
+/**
+ * Every tx hash this agent wallet's own trading explains: confirmed fills, and decisions that were sent
+ * but never confirmed in time. A transfer into the wallet in one of these is swap proceeds, not a deposit.
+ */
+export function tradeHashes(path: string, walletId: number, agentWallet: string): Set<string> {
+  const db = openDatabase(path);
+  const fills = db.prepare("SELECT tx_hash FROM fills WHERE wallet_id = ?").all(walletId) as { tx_hash: string }[];
+  const sent = db
+    .prepare("SELECT tx_hash FROM decisions WHERE agent_wallet = ? AND tx_hash IS NOT NULL")
+    .all(agentWallet.toLowerCase()) as { tx_hash: string }[];
+  return new Set([...fills, ...sent].map((row) => row.tx_hash.toLowerCase()));
+}
+
+export type NewResearchReport = Omit<ResearchRow, "thesis"> & { thesis?: string | null; inputs: unknown };
+
+/** Stored in the same step as the decision row, before any swap. */
+export function insertResearchReport(path: string, report: NewResearchReport): void {
+  openDatabase(path)
+    .prepare(
+      `INSERT OR REPLACE INTO research_reports
+        (decision_id, fcs, tcs, ss, ids, coverage, gates_json, proposed, thesis, filing_ids_json, inputs_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      report.decisionId,
+      report.fcs,
+      report.tcs,
+      report.ss,
+      report.ids,
+      report.coverage,
+      JSON.stringify(report.gates),
+      report.proposed,
+      report.thesis ?? null,
+      JSON.stringify(report.filingIds),
+      JSON.stringify(report.inputs),
+    );
+}
+
+/** The thesis is text for a reader. It is written after the decision is final and changes nothing else. */
+export function setThesis(path: string, decisionId: number, thesis: string): void {
+  openDatabase(path).prepare("UPDATE research_reports SET thesis = ? WHERE decision_id = ?").run(thesis, decisionId);
+}
+
+type StoredReport = {
+  decision_id: number;
+  fcs: number;
+  tcs: number;
+  ss: number | null;
+  ids: number;
+  coverage: number;
+  gates_json: string;
+  proposed: ResearchRow["proposed"];
+  thesis: string | null;
+  filing_ids_json: string;
+};
+
+function toReport(row: StoredReport): ResearchRow {
+  return {
+    decisionId: row.decision_id,
+    fcs: row.fcs,
+    tcs: row.tcs,
+    ss: row.ss,
+    ids: row.ids,
+    coverage: row.coverage,
+    gates: JSON.parse(row.gates_json) as GateResult[],
+    proposed: row.proposed,
+    thesis: row.thesis,
+    filingIds: JSON.parse(row.filing_ids_json) as string[],
+  };
+}
+
+export function researchReportFor(path: string, decisionId: number): ResearchRow | null {
+  const row = openDatabase(path).prepare("SELECT * FROM research_reports WHERE decision_id = ?").get(decisionId) as
+    | StoredReport
+    | undefined;
+  return row ? toReport(row) : null;
+}
+
+/** The research reports for one agent wallet's decisions, newest first. */
+export function researchReportsForWallet(path: string, agentWallet: string, limit: number): { decision: DecisionRow; report: ResearchRow }[] {
+  const decisions = decisionsForWallet(path, agentWallet, limit);
+  const out: { decision: DecisionRow; report: ResearchRow }[] = [];
+  for (const decision of decisions) {
+    const report = researchReportFor(path, decision.id);
+    if (report) out.push({ decision, report });
+  }
+  return out;
+}
+
+/** The latest shared market row at or before `iso` for a symbol: the published value of the day. */
+export function marketRowAtOrBefore(path: string, symbol: string, iso: string): DecisionRow | null {
+  const row = openDatabase(path)
+    .prepare(
+      `SELECT ${decisionColumns} FROM decisions
+       WHERE symbol = ? AND owner IS NULL AND published IS NOT NULL AND recorded_at <= ?
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(symbol, iso) as StoredDecision | undefined;
+  return row ? toDecision(row) : null;
+}
+
+/** The first shared market row after `iso`, for a deposit made before any price was logged. */
+export function marketRowAfter(path: string, symbol: string, iso: string): DecisionRow | null {
+  const row = openDatabase(path)
+    .prepare(
+      `SELECT ${decisionColumns} FROM decisions
+       WHERE symbol = ? AND owner IS NULL AND published IS NOT NULL AND recorded_at > ?
+       ORDER BY id ASC LIMIT 1`,
+    )
+    .get(symbol, iso) as StoredDecision | undefined;
+  return row ? toDecision(row) : null;
+}
+
+export function cacheGet(path: string, url: string, maxAgeMs: number, now = Date.now()): string | null {
+  const row = openDatabase(path).prepare("SELECT fetched_at, body FROM sec_cache WHERE url = ?").get(url) as
+    | { fetched_at: number; body: string }
+    | undefined;
+  return row && now - row.fetched_at <= maxAgeMs ? row.body : null;
+}
+
+export function cachePut(path: string, url: string, body: string, now = Date.now()): void {
+  openDatabase(path)
+    .prepare("INSERT INTO sec_cache (url, fetched_at, body) VALUES (?, ?, ?) ON CONFLICT (url) DO UPDATE SET fetched_at = excluded.fetched_at, body = excluded.body")
+    .run(url, now, body);
+}
+
+export type CandleRow = { date: string; open: number; high: number; low: number; close: number; volume: number };
+
+export function upsertCandles(path: string, symbol: string, candles: CandleRow[]): void {
+  const db = openDatabase(path);
+  const statement = db.prepare(
+    `INSERT INTO candles (symbol, date, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (symbol, date) DO UPDATE SET open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume`,
+  );
+  db.exec("BEGIN");
+  try {
+    for (const c of candles) statement.run(symbol, c.date, c.open, c.high, c.low, c.close, c.volume);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Drops a symbol's stored bars, so a restated (split-adjusted) history can replace them. */
+export function deleteCandles(path: string, symbol: string): void {
+  openDatabase(path).prepare("DELETE FROM candles WHERE symbol = ?").run(symbol);
+}
+
+/** Oldest first. */
+export function candlesFor(path: string, symbol: string): CandleRow[] {
+  return openDatabase(path)
+    .prepare("SELECT date, open, high, low, close, volume FROM candles WHERE symbol = ? ORDER BY date ASC")
+    .all(symbol) as CandleRow[];
+}
+
+export type EventClassRow = {
+  accession: string;
+  symbol: string;
+  filedAt: string;
+  eventKey: string;
+  score: number;
+  specificity: number;
+  adverse: boolean;
+  resolves: string[];
+  summary: string;
+  model: string;
+};
+
+type StoredEvent = {
+  accession: string;
+  symbol: string;
+  filed_at: string;
+  event_key: string;
+  score: number;
+  specificity: number;
+  adverse: number;
+  resolves_json: string;
+  summary: string;
+  model: string;
+};
+
+export function insertEventClass(path: string, row: EventClassRow): void {
+  openDatabase(path)
+    .prepare(
+      `INSERT OR REPLACE INTO event_classes
+        (accession, symbol, filed_at, event_key, score, specificity, adverse, resolves_json, summary, model, classified_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.accession,
+      row.symbol,
+      row.filedAt,
+      row.eventKey,
+      row.score,
+      row.specificity,
+      row.adverse ? 1 : 0,
+      JSON.stringify(row.resolves),
+      row.summary,
+      row.model,
+      new Date().toISOString(),
+    );
+}
+
+/** Filed on or after `sinceIso`, oldest first. */
+export function eventClassesSince(path: string, symbol: string, sinceIso: string): EventClassRow[] {
+  const rows = openDatabase(path)
+    .prepare("SELECT * FROM event_classes WHERE symbol = ? AND filed_at >= ? ORDER BY filed_at ASC")
+    .all(symbol, sinceIso) as StoredEvent[];
+  return rows.map((row) => ({
+    accession: row.accession,
+    symbol: row.symbol,
+    filedAt: row.filed_at,
+    eventKey: row.event_key,
+    score: row.score,
+    specificity: row.specificity,
+    adverse: row.adverse === 1,
+    resolves: JSON.parse(row.resolves_json) as string[],
+    summary: row.summary,
+    model: row.model,
   }));
 }
