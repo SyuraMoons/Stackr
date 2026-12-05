@@ -8,6 +8,8 @@ export type PublishedQuote = {
   updatedAt: string | null;
   contractAddress: string | null;
   multiplier: number | null;
+  /** Features Coinbase has paused for this token. Empty when none. A swap is refused while any is set. */
+  pausedFeatures: string[];
 };
 
 type TokenRecord = {
@@ -16,13 +18,14 @@ type TokenRecord = {
   nav_price?: number | string;
   nav_price_updated_at?: string;
   multiplier?: number | string;
+  paused_features?: unknown;
 };
 
 /** Published value from the public token list. `nav_price` is already per token. */
 export async function fetchPublished(symbol: string): Promise<PublishedQuote> {
   const record = await findToken(symbol);
   if (!record) {
-    return { symbol, published: null, updatedAt: null, contractAddress: null, multiplier: null };
+    return { symbol, published: null, updatedAt: null, contractAddress: null, multiplier: null, pausedFeatures: [] };
   }
   return {
     symbol,
@@ -30,7 +33,21 @@ export async function fetchPublished(symbol: string): Promise<PublishedQuote> {
     updatedAt: record.nav_price_updated_at ?? null,
     contractAddress: record.contract_address ?? null,
     multiplier: humanMultiplier(record.multiplier),
+    pausedFeatures: parsePausedFeatures(record.paused_features),
   };
+}
+
+/** The list may give an array of names, an object of flags, or a single string. Anything set counts as paused. */
+export function parsePausedFeatures(value: unknown): string[] {
+  if (value === null || value === undefined || value === false || value === "") return [];
+  if (Array.isArray(value)) return value.map(String).filter(Boolean);
+  if (typeof value === "string") return [value];
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .filter(([, flag]) => flag === true || flag === "true")
+      .map(([name]) => name);
+  }
+  return [String(value)];
 }
 
 /** The pool reader exists. A failed quote is a missing price, not an unwired reader. */

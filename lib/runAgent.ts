@@ -1,0 +1,152 @@
+import { randomUUID } from "node:crypto";
+import { getAddress, parseUnits, type Address, type Hex } from "viem";
+import type { WalletBalances } from "./balances";
+import type { Config } from "./config";
+import { insertDecision, insertFill, settleDecision, tryLockWallet, unlockWallet } from "./db";
+import type { GuardContext, GuardTx } from "./guard";
+import { guardContextFor } from "./guardContext";
+import { errorText, evaluate, rowFor, type MarketSnapshot } from "./market";
+import { USDC_DECIMALS, type NetworkInfo } from "./network";
+import { executeSwap, SwapRefusal, type SwapClient } from "./swap";
+import type { AgentWalletRow } from "./types";
+
+/** A wallet needs at least this much ETH before the agent will try a trade. */
+export const MIN_GAS_WEI = 50_000_000_000_000n;
+/** A lock older than this belongs to a crashed run and can be taken over. */
+const LOCK_TTL_MS = 5 * 60 * 1000;
+
+export type RunDeps = {
+  config: Config;
+  info: NetworkInfo;
+  client: SwapClient;
+  balances: (wallet: Address) => Promise<WalletBalances>;
+  /** Signs one transaction from this wallet, after the guard judges it. Must throw `SwapRefusal` on a guard refusal. */
+  send: (wallet: AgentWalletRow, tx: GuardTx, context: GuardContext) => Promise<Hex>;
+};
+
+export type RunOutcome = {
+  id: number;
+  symbol: string;
+  kind: "buy" | "sell" | "refuse";
+  reason: string;
+  txHash: string | null;
+};
+
+export type RunReport =
+  /** Another run (the worker or a Run click) holds this wallet. Nothing was done. */
+  | { status: "busy" }
+  /** The wallet holds no USDC and no stock tokens. Nothing was written. */
+  | { status: "unfunded" }
+  | { status: "done"; outcomes: RunOutcome[] };
+
+/**
+ * One pass of the gap agent over one wallet. The worker and the Run route both call this, so they
+ * share the same lock, the same rule, and the same order of events:
+ * write the decision, then swap, then settle the decision with the hash or the reason. A fill is
+ * recorded only from a confirmed receipt.
+ */
+export async function runAgent(wallet: AgentWalletRow, market: MarketSnapshot[], deps: RunDeps): Promise<RunReport> {
+  const { config, info } = deps;
+  const holder = `${process.pid}-${randomUUID()}`;
+  if (!tryLockWallet(config.databasePath, wallet.id, holder, LOCK_TTL_MS)) return { status: "busy" };
+
+  try {
+    const address = getAddress(wallet.address);
+    let balances = await deps.balances(address);
+    if (BigInt(balances.usdc.raw) === 0n && balances.tokens.every((token) => BigInt(token.raw) === 0n)) {
+      return { status: "unfunded" };
+    }
+
+    const capUsdc = parseUnits(String(config.maxTradeUsd), USDC_DECIMALS);
+    const prices = Object.fromEntries(market.map((snapshot) => [snapshot.symbol, snapshot.pool]));
+    const pools = Object.fromEntries(market.map((snapshot) => [snapshot.symbol, snapshot.poolAddress]));
+    const outcomes: RunOutcome[] = [];
+
+    for (const snapshot of market) {
+      const token = info.tokens.find((candidate) => candidate.symbol === snapshot.symbol);
+      const held = balances.tokens.find((candidate) => candidate.symbol === snapshot.symbol);
+      const recordedAt = new Date().toISOString();
+      const who = { owner: wallet.owner, agentWallet: wallet.address };
+
+      const evaluation =
+        token && held
+          ? evaluate(snapshot, {
+              usdcRaw: BigInt(balances.usdc.raw),
+              tokenRaw: BigInt(held.raw),
+              tokenDecimals: token.decimals,
+              capUsdc,
+            })
+          : { ...evaluate(snapshot), kind: "refuse" as const, amountIn: null, reason: `${snapshot.symbol} is not tradable on this network.` };
+
+      // The decision is on record before anything is sent.
+      const id = insertDecision(config.databasePath, rowFor(snapshot, evaluation, recordedAt, who));
+      const outcome: RunOutcome = { id, symbol: snapshot.symbol, kind: evaluation.kind, reason: evaluation.reason, txHash: null };
+      outcomes.push(outcome);
+
+      if (evaluation.kind === "refuse" || evaluation.amountIn === null || !token || snapshot.pool === null) continue;
+
+      const settle = (txHash: string | null, reason: string, kind?: RunOutcome["kind"]) => {
+        settleDecision(config.databasePath, id, { txHash, reason, kind });
+        outcome.txHash = txHash;
+        outcome.reason = reason;
+        if (kind) outcome.kind = kind;
+      };
+
+      if (BigInt(balances.eth.raw) < MIN_GAS_WEI) {
+        settle(null, `No ETH in the wallet for gas. ${evaluation.reason}`, "refuse");
+        continue;
+      }
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const guard = guardContextFor({ info, config, owner: wallet.owner, agentWallet: wallet.address, prices, pools, nowSeconds });
+      try {
+        const result = await executeSwap(
+          { client: deps.client, send: (tx) => deps.send(wallet, tx, guard) },
+          {
+            side: evaluation.kind,
+            amountIn: evaluation.amountIn,
+            token,
+            usdc: info.usdc,
+            router: info.router,
+            pool: snapshot.poolAddress,
+            wallet: address,
+            priceUsdc: snapshot.pool,
+            gapBps: evaluation.gapBps ?? 0,
+            maxSlippageBps: config.maxSlippageBps,
+            pausedFeatures: snapshot.pausedFeatures,
+            dataSuffix: guard.dataSuffix ?? null,
+            nowSeconds,
+            guard,
+          },
+        );
+        if (result.status === "filled") {
+          settle(result.hash, `${evaluation.reason}. Filled.`);
+          insertFill(config.databasePath, {
+            walletId: wallet.id,
+            decisionId: id,
+            side: evaluation.kind,
+            symbol: snapshot.symbol,
+            tokenAddress: token.address,
+            usdcAmount: result.usdcAmount,
+            tokenAmount: result.tokenAmount,
+            gasCostWei: result.gasCostWei,
+            txHash: result.hash,
+            recordedAt: new Date().toISOString(),
+          });
+        } else if (result.status === "reverted") {
+          settle(result.hash, `The swap reverted onchain. No fill. ${evaluation.reason}`, "refuse");
+        } else {
+          settle(result.hash, "Sent, but not confirmed within 60 seconds. Check the hash. No fill recorded.");
+        }
+        // Holdings changed, so the next symbol is sized from fresh balances.
+        balances = await deps.balances(address);
+      } catch (error) {
+        if (error instanceof SwapRefusal) settle(null, `${error.message} (${evaluation.reason})`, "refuse");
+        else settle(null, `The swap failed: ${errorText(error)}. Nothing was recorded as filled.`, "refuse");
+      }
+    }
+    return { status: "done", outcomes };
+  } finally {
+    unlockWallet(config.databasePath, wallet.id, holder);
+  }
+}

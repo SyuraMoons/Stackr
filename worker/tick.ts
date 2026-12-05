@@ -1,119 +1,60 @@
 import "./env";
-import { getAddress, type Address } from "viem";
-import { loadConfig } from "../lib/config";
-import { insertDecision } from "../lib/db";
-import { knownToken, readPoolQuote } from "../lib/pool";
-import { tradeThresholdBps } from "../lib/poolMath";
-import { fetchPublished } from "../lib/quotes";
-import { decide, type DecisionKind } from "../lib/rule";
-import type { DecisionRow } from "../lib/types";
+import { loadConfig, type Config } from "../lib/config";
+import { insertDecision, walletsForNetwork } from "../lib/db";
+import { errorText, evaluate, readMarket, rowFor } from "../lib/market";
+import { runAgent } from "../lib/runAgent";
+import { realRunDeps } from "../lib/runDeps";
 
-const STALE_MS = 24 * 60 * 60 * 1000;
+let warnedBuilderCode = false;
 
+/**
+ * One tick. Prices are read once and shared. First the market rows (no wallet, no swap), then each
+ * funded gap-agent wallet is run on those same prices. Returns the number of market rows written.
+ */
 export async function tick(): Promise<number> {
   const config = loadConfig();
   const recordedAt = new Date().toISOString();
+  const market = await readMarket(config);
+
   let wrote = 0;
   let cleared = 0;
-
-  for (const symbol of config.watchlist) {
-    const row = await quoteSymbol(config, symbol, recordedAt);
-    insertDecision(config.databasePath, row);
-    if (row.kind === "buy" || row.kind === "sell") cleared += 1;
+  for (const snapshot of market) {
+    const evaluation = evaluate(snapshot);
+    insertDecision(config.databasePath, rowFor(snapshot, evaluation, recordedAt));
+    if (evaluation.kind === "buy" || evaluation.kind === "sell") cleared += 1;
     wrote += 1;
-    console.log(`${symbol} ${row.kind}: ${row.reason}`);
+    console.log(`${snapshot.symbol} ${evaluation.kind}: ${evaluation.reason}`);
   }
-
   console.log(`gaps that clear a round trip: ${cleared} of ${wrote}`);
+
+  await runWallets(config, market);
   return wrote;
 }
 
-async function quoteSymbol(
-  config: ReturnType<typeof loadConfig>,
-  symbol: string,
-  recordedAt: string,
-): Promise<Omit<DecisionRow, "id">> {
-  let published: number | null = null;
-  let updatedAt: string | null = null;
-  let contractAddress: string | null = null;
-  let multiplier: number | null = null;
-  let reasonPrefix = "";
+async function runWallets(config: Config, market: Awaited<ReturnType<typeof readMarket>>): Promise<void> {
+  const wallets = walletsForNetwork(config.databasePath, config.network, "gap");
+  if (wallets.length === 0) return;
 
-  try {
-    const quote = await fetchPublished(symbol);
-    published = quote.published;
-    updatedAt = quote.updatedAt;
-    contractAddress = quote.contractAddress;
-    multiplier = quote.multiplier;
-    if (published === null) reasonPrefix = "Coinbase list has no nav_price. ";
-  } catch (error) {
-    reasonPrefix = `published value request failed: ${errorText(error)}. `;
+  if (!config.builderCodeSuffix && !warnedBuilderCode) {
+    warnedBuilderCode = true;
+    console.warn("BUILDER_CODE_SUFFIX is not set, so swaps go out without a Builder Code.");
   }
 
-  const listed = asAddress(contractAddress);
-  const poolRead = await readPoolQuote({
-    rpcUrl: config.rpcUrl,
-    symbol,
-    tokenAddress: listed ?? knownToken(symbol),
-    maxTradeUsd: config.maxTradeUsd,
-  });
-  if (multiplier === null) multiplier = poolRead.multiplier;
-  if (contractAddress === null) contractAddress = poolRead.contractAddress;
-
-  const base = {
-    recordedAt,
-    symbol,
-    published,
-    txHash: null,
-    contractAddress,
-    multiplier,
-  };
-
-  if (!poolRead.ok) {
-    return {
-      ...base,
-      pool: null,
-      gapBps: null,
-      kind: "refuse",
-      reason: `${reasonPrefix}${poolRead.reason}`.trim(),
-      roundTripBps: null,
-    };
+  const deps = realRunDeps(config);
+  for (const wallet of wallets) {
+    try {
+      const report = await runAgent(wallet, market, deps);
+      if (report.status === "done") {
+        const trades = report.outcomes.filter((outcome) => outcome.txHash !== null).length;
+        console.log(`wallet ${wallet.address}: ${report.outcomes.length} decisions, ${trades} sent`);
+      } else {
+        console.log(`wallet ${wallet.address}: ${report.status}`);
+      }
+    } catch (error) {
+      // One wallet failing must not stop the others.
+      console.error(`wallet ${wallet.address} failed: ${errorText(error)}`);
+    }
   }
-
-  const fresh = updatedAt !== null && Date.now() - Date.parse(updatedAt) <= STALE_MS;
-  const decision = decide({
-    published,
-    pool: poolRead.price,
-    feedFresh: published === null ? false : fresh,
-    minGapBps: tradeThresholdBps(config.minGapBps, poolRead.roundTripBps),
-  });
-  const kind: DecisionKind = decision.kind;
-  const reason = published === null ? (reasonPrefix || decision.reason).trim() : `${reasonPrefix}${decision.reason}`.trim();
-
-  return {
-    ...base,
-    pool: poolRead.price,
-    gapBps: decision.gapBps,
-    kind,
-    reason,
-    roundTripBps: poolRead.roundTripBps,
-  };
-}
-
-function asAddress(value: string | null): Address | null {
-  if (!value) return null;
-  try {
-    return getAddress(value);
-  } catch {
-    return null;
-  }
-}
-
-function errorText(error: unknown): string {
-  if (!(error instanceof Error)) return "unknown";
-  const cause = error.cause;
-  if (cause instanceof Error && cause.message) return `${error.message}: ${cause.message}`;
-  return error.message;
 }
 
 const isDirectRun = process.argv[1]?.includes("worker/tick");

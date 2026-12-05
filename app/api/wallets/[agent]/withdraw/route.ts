@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { encodeFunctionData, erc20Abi, getAddress, parseUnits, type Address } from "viem";
 import { publicClientFor, readBalances } from "@/lib/balances";
 import { GuardRefusal, sendGuarded } from "@/lib/cdp";
 import { loadConfig } from "@/lib/config";
-import { insertLedgerEntry } from "@/lib/db";
-import type { GuardContext, GuardTx } from "@/lib/guard";
+import { insertLedgerEntry, tryLockWallet, unlockWallet } from "@/lib/db";
+import type { GuardTx } from "@/lib/guard";
+import { guardContextFor } from "@/lib/guardContext";
 import { findToken, USDC_DECIMALS } from "@/lib/network";
 import { isResponse, jsonError, jsonOk, parseAgent, routeContext, walletOr404 } from "@/lib/walletRoute";
 
@@ -14,8 +16,8 @@ type Params = { params: Promise<{ agent: string }> };
 /** Left in the wallet when "all" ETH is withdrawn, so the send itself can pay gas. */
 const ETH_GAS_RESERVE = 20_000_000_000_000n;
 
-/** One withdrawal at a time per wallet, so two clicks cannot both read the same balance. */
-const inFlight = new Set<string>();
+/** The wallet lock is shared with the worker and the Run route, which are other processes. */
+const LOCK_TTL_MS = 2 * 60 * 1000;
 
 /**
  * Sends one asset out of an agent wallet to the signed-in owner. The destination is never read from
@@ -47,8 +49,10 @@ export async function POST(request: Request, { params }: Params) {
   const isEth = body.asset === "ETH";
   if (!isEth && body.asset !== "USDC" && !stock) return jsonError(400, "Unknown asset.");
 
-  if (inFlight.has(wallet.address)) return jsonError(409, "A withdrawal from this wallet is already running.");
-  inFlight.add(wallet.address);
+  const holder = `withdraw-${randomUUID()}`;
+  if (!tryLockWallet(context.databasePath, wallet.id, holder, LOCK_TTL_MS)) {
+    return jsonError(409, "This wallet is busy with a trade or another withdrawal. Try again in a moment.");
+  }
   try {
     const balances = await readBalances(info, agentWallet);
     const decimals = isEth ? 18 : stock ? stock.decimals : USDC_DECIMALS;
@@ -73,16 +77,7 @@ export async function POST(request: Request, { params }: Params) {
       : { to: owner, value: amount };
 
     const config = loadConfig();
-    const guardContext: GuardContext = {
-      owner,
-      agentWallet,
-      usdc: info.usdc,
-      tokens: info.tokens.map((token) => ({ ...token, priceUsdc: null })),
-      router: info.router,
-      maxTradeUsdc: parseUnits(String(config.maxTradeUsd), USDC_DECIMALS),
-      maxSlippageBps: config.maxSlippageBps,
-      nowSeconds: Math.floor(Date.now() / 1000),
-    };
+    const guardContext = guardContextFor({ info, config, owner, agentWallet });
 
     const hash = await sendGuarded(wallet.cdpName, info.id, tx, guardContext);
 
@@ -106,6 +101,6 @@ export async function POST(request: Request, { params }: Params) {
     console.error("withdraw failed", error);
     return jsonError(502, "The withdrawal could not be sent. Nothing was recorded.");
   } finally {
-    inFlight.delete(wallet.address);
+    unlockWallet(context.databasePath, wallet.id, holder);
   }
 }

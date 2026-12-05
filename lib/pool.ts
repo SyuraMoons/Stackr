@@ -40,6 +40,8 @@ const tokenAbi = parseAbi([
 export type PoolQuote = {
   ok: true;
   contractAddress: Address;
+  /** The token's USDC pool. The router is given this address, and the guard allows only it. */
+  pool: Address;
   price: number;
   roundTripBps: number;
   multiplier: number | null;
@@ -158,6 +160,7 @@ export async function readPoolQuote(input: {
     return {
       ok: true,
       contractAddress: token,
+      pool: getAddress(pool),
       price,
       roundTripBps: roundTripCostBps({
         fee,

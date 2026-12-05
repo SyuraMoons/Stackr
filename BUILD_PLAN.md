@@ -43,6 +43,15 @@ Done when one gap-agent row for a visitor's agent wallet has a transaction hash,
 - Swap path: CDP swap if it routes the token, otherwise a direct Aerodrome router call with viem. Pick one on day one and stick to it. Slippage limit from the measured round trip.
 - Refuse when the feed is stale, the pool is too thin, `paused_features` is set, or `isAuthorized` is false.
 - Builder Code (ERC-8021 suffix) on every swap.
+
+Swap path, as built (found by reading the chain, not by assumption):
+
+- The pools come from factory `0x9CB2…` (Aero Lite), which is not in Aerodrome's Slipstream README. No `SwapRouter` from that README points at it.
+- The router that works is Aerodrome's **Metarouter**, `0x0fEf9e88A7b76BCDBF451780C6774FE32965Ee98` (set `AERODROME_CL_ROUTER`). Its source is verified on Sourcify. Its registry maps all three pools to factory `0x9CB2…`.
+- A swap is one `execute(0x00, [SwapExactInParams], deadline)` call with `payerIsUser = true`. The router pulls the input with a plain ERC-20 allowance (no Permit2) and sends the output to the agent wallet. `lib/swap.ts` builds it and `lib/guard.ts` allows only that shape, only through a watched token's own USDC pool.
+- Checked with `eth_call` and state overrides, no funds: production calldata with the Builder Code suffix passes the guard and simulates cleanly for NVDAc, TSLAc and AAPLc. An impossible `minAmountOut` reverts, so slippage is enforced on-chain.
+- `isAuthorized(address)` reverts on NVDAc, so it cannot be read. The agent refuses only on an explicit `false`, and relies on the pre-send simulation to catch a policy block.
+- Still not done: one real swap with a funded wallet. Run `scripts/swap-test.ts check`, then `buy 2 --path direct` and `sell all --path direct`, and record the fill price, gas and whether the wallet needed ETH.
 - If the gap never clears costs during the build, the honest demo is the refusal log plus one manual test swap labeled as a test.
 
 ## Phase 5 — research agent trades (NVDAc first)
