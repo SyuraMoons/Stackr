@@ -36,7 +36,7 @@ That leftover position is why a printed gap is not a profit. The gap also has to
 
 ## What the gap agent automates
 
-The gap agent automates the check and the pool trade, on a timer, with the builder's USDC:
+The gap agent automates the check and the pool trade when a visitor presses Run. The USDC is the USDC in the connected Base wallet. The price timer may keep logging. It is not the session.
 
 - Read the published value and the pool price.
 - Write them down before any swap.
@@ -54,7 +54,7 @@ The research agent has a different job. It asks whether the company is worth a p
 - A new buy stops when the pool is more than 2% above the published value. The company score does not override that.
 - A discount wider than 2% does not force a buy and does not block one. The company gates decide. The gap agent is the one that treats a wide discount as the trade.
 
-The research book is paper. Its fill is not a Base transaction and it does not move the gap agent's wallet.
+The research book is paper, stored on the same session. Its fill is not a Base transaction and it does not move that wallet.
 
 ## Same prices, two orders
 
