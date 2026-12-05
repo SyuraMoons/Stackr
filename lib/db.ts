@@ -1,9 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DecisionRow } from "./types";
+import type { AgentId, AgentWalletRow, DecisionRow, FillRow, LedgerRow } from "./types";
 
 export type NewDecision = Omit<DecisionRow, "id">;
+export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt"> & { createdAt?: string };
+export type NewLedgerEntry = Omit<LedgerRow, "id">;
+export type NewFill = Omit<FillRow, "id">;
 
 let database: DatabaseSync | null = null;
 
@@ -11,6 +14,8 @@ export function openDatabase(path: string): DatabaseSync {
   if (database) return database;
   mkdirSync(dirname(path), { recursive: true });
   database = new DatabaseSync(path);
+  // The page, the API routes, and the worker all write to this file.
+  database.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
   database.exec(`
     CREATE TABLE IF NOT EXISTS decisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,9 +39,48 @@ export function openDatabase(path: string): DatabaseSync {
     ["contract_address", "TEXT"],
     ["multiplier", "REAL"],
     ["round_trip_bps", "REAL"],
+    ["owner", "TEXT"],
+    ["agent_wallet", "TEXT"],
   ] as const) {
     if (!columns.has(name)) database.exec(`ALTER TABLE decisions ADD COLUMN ${name} ${type}`);
   }
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS decisions_owner ON decisions (owner);
+
+    CREATE TABLE IF NOT EXISTS agent_wallets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      address TEXT NOT NULL UNIQUE,
+      cdp_name TEXT NOT NULL,
+      network TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (owner, agent, network)
+    );
+
+    CREATE TABLE IF NOT EXISTS ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      wallet_id INTEGER NOT NULL REFERENCES agent_wallets (id),
+      kind TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      tx_hash TEXT NOT NULL UNIQUE,
+      recorded_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS fills (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      wallet_id INTEGER NOT NULL REFERENCES agent_wallets (id),
+      decision_id INTEGER REFERENCES decisions (id),
+      side TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      token_address TEXT NOT NULL,
+      usdc_amount INTEGER NOT NULL,
+      token_amount INTEGER NOT NULL,
+      gas_cost_wei TEXT,
+      tx_hash TEXT NOT NULL UNIQUE,
+      recorded_at TEXT NOT NULL
+    );
+  `);
   return database;
 }
 
@@ -44,8 +88,8 @@ export function insertDecision(path: string, row: NewDecision): void {
   const db = openDatabase(path);
   db.prepare(
     `INSERT INTO decisions
-      (recorded_at, symbol, published, pool, gap_bps, kind, reason, tx_hash, contract_address, multiplier, round_trip_bps)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (recorded_at, symbol, published, pool, gap_bps, kind, reason, tx_hash, contract_address, multiplier, round_trip_bps, owner, agent_wallet)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.recordedAt,
     row.symbol,
@@ -58,6 +102,8 @@ export function insertDecision(path: string, row: NewDecision): void {
     row.contractAddress ?? null,
     row.multiplier ?? null,
     row.roundTripBps ?? null,
+    row.owner?.toLowerCase() ?? null,
+    row.agentWallet?.toLowerCase() ?? null,
   );
 }
 
@@ -74,9 +120,11 @@ type StoredDecision = {
   contract_address: string | null;
   multiplier: number | null;
   round_trip_bps: number | null;
+  owner: string | null;
+  agent_wallet: string | null;
 };
 
-const decisionColumns = `id, recorded_at, symbol, published, pool, gap_bps, kind, reason, tx_hash, contract_address, multiplier, round_trip_bps`;
+const decisionColumns = `id, recorded_at, symbol, published, pool, gap_bps, kind, reason, tx_hash, contract_address, multiplier, round_trip_bps, owner, agent_wallet`;
 
 function toDecision(row: StoredDecision): DecisionRow {
   return {
@@ -92,6 +140,8 @@ function toDecision(row: StoredDecision): DecisionRow {
     contractAddress: row.contract_address,
     multiplier: row.multiplier,
     roundTripBps: row.round_trip_bps,
+    owner: row.owner,
+    agentWallet: row.agent_wallet,
   };
 }
 
@@ -115,7 +165,7 @@ export function latestPerSymbol(path: string, symbols: string[]): DecisionRow[] 
   const rows = db
     .prepare(
       `SELECT d.id, d.recorded_at, d.symbol, d.published, d.pool, d.gap_bps, d.kind, d.reason, d.tx_hash,
-              d.contract_address, d.multiplier, d.round_trip_bps
+              d.contract_address, d.multiplier, d.round_trip_bps, d.owner, d.agent_wallet
        FROM decisions d
        INNER JOIN (
          SELECT symbol, MAX(id) AS id
@@ -152,4 +202,156 @@ export function countDecisions(path: string): number {
   const db = openDatabase(path);
   const row = db.prepare("SELECT COUNT(*) AS n FROM decisions").get() as { n: number };
   return row.n;
+}
+
+type StoredWallet = {
+  id: number;
+  owner: string;
+  agent: AgentId;
+  address: string;
+  cdp_name: string;
+  network: string;
+  created_at: string;
+};
+
+function toWallet(row: StoredWallet): AgentWalletRow {
+  return {
+    id: row.id,
+    owner: row.owner,
+    agent: row.agent,
+    address: row.address,
+    cdpName: row.cdp_name,
+    network: row.network,
+    createdAt: row.created_at,
+  };
+}
+
+/** Adds the wallet, or returns the one already stored for this owner, agent, and network. */
+export function insertAgentWallet(path: string, wallet: NewAgentWallet): AgentWalletRow {
+  const db = openDatabase(path);
+  const owner = wallet.owner.toLowerCase();
+  db.prepare(
+    `INSERT OR IGNORE INTO agent_wallets (owner, agent, address, cdp_name, network, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    owner,
+    wallet.agent,
+    wallet.address.toLowerCase(),
+    wallet.cdpName,
+    wallet.network,
+    wallet.createdAt ?? new Date().toISOString(),
+  );
+  const stored = agentWalletFor(path, owner, wallet.agent, wallet.network);
+  if (!stored) throw new Error("agent wallet was not stored");
+  return stored;
+}
+
+export function agentWalletFor(path: string, owner: string, agent: AgentId, network: string): AgentWalletRow | null {
+  const db = openDatabase(path);
+  const row = db
+    .prepare("SELECT * FROM agent_wallets WHERE owner = ? AND agent = ? AND network = ?")
+    .get(owner.toLowerCase(), agent, network) as StoredWallet | undefined;
+  return row ? toWallet(row) : null;
+}
+
+export function walletsForOwner(path: string, owner: string): AgentWalletRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare("SELECT * FROM agent_wallets WHERE owner = ? ORDER BY id")
+    .all(owner.toLowerCase()) as StoredWallet[];
+  return rows.map(toWallet);
+}
+
+/** Returns false when this transaction was already recorded. */
+export function insertLedgerEntry(path: string, entry: NewLedgerEntry): boolean {
+  const db = openDatabase(path);
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO ledger (wallet_id, kind, amount, tx_hash, recorded_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(entry.walletId, entry.kind, entry.amount, entry.txHash.toLowerCase(), entry.recordedAt);
+  return Number(result.changes) > 0;
+}
+
+type StoredLedger = {
+  id: number;
+  wallet_id: number;
+  kind: LedgerRow["kind"];
+  amount: number;
+  tx_hash: string;
+  recorded_at: string;
+};
+
+export function ledgerForWallet(path: string, walletId: number): LedgerRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare("SELECT * FROM ledger WHERE wallet_id = ? ORDER BY id DESC")
+    .all(walletId) as StoredLedger[];
+  return rows.map((row) => ({
+    id: row.id,
+    walletId: row.wallet_id,
+    kind: row.kind,
+    amount: BigInt(row.amount),
+    txHash: row.tx_hash,
+    recordedAt: row.recorded_at,
+  }));
+}
+
+/** Returns false when this transaction was already recorded. */
+export function insertFill(path: string, fill: NewFill): boolean {
+  const db = openDatabase(path);
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO fills
+        (wallet_id, decision_id, side, symbol, token_address, usdc_amount, token_amount, gas_cost_wei, tx_hash, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      fill.walletId,
+      fill.decisionId,
+      fill.side,
+      fill.symbol,
+      fill.tokenAddress.toLowerCase(),
+      fill.usdcAmount,
+      fill.tokenAmount,
+      fill.gasCostWei === null ? null : fill.gasCostWei.toString(),
+      fill.txHash.toLowerCase(),
+      fill.recordedAt,
+    );
+  return Number(result.changes) > 0;
+}
+
+type StoredFill = {
+  id: number;
+  wallet_id: number;
+  decision_id: number | null;
+  side: FillRow["side"];
+  symbol: string;
+  token_address: string;
+  usdc_amount: number;
+  token_amount: number;
+  gas_cost_wei: string | null;
+  tx_hash: string;
+  recorded_at: string;
+};
+
+export function fillsForWallet(path: string, walletId: number): FillRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare("SELECT * FROM fills WHERE wallet_id = ? ORDER BY id DESC")
+    .all(walletId) as StoredFill[];
+  return rows.map((row) => ({
+    id: row.id,
+    walletId: row.wallet_id,
+    decisionId: row.decision_id,
+    side: row.side,
+    symbol: row.symbol,
+    tokenAddress: row.token_address,
+    usdcAmount: BigInt(row.usdc_amount),
+    tokenAmount: BigInt(row.token_amount),
+    gasCostWei: row.gas_cost_wei === null ? null : BigInt(row.gas_cost_wei),
+    txHash: row.tx_hash,
+    recordedAt: row.recorded_at,
+  }));
 }

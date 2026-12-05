@@ -4,9 +4,9 @@ The page is a dark trading dashboard for two agents on tokenized stocks. This fi
 
 ## What the page is for
 
-A visitor connects a Base wallet. That address is their session. The balance is the USDC in that wallet. Each agent has a card with its own Run button. The gap agent spends that wallet. The research agent is a paper book and never moves it. Stackr does not hold funds. A second wallet is a second session.
+A visitor connects a Base wallet and signs in. Each agent has a card. From the card the visitor creates their own agent wallet, funds it with USDC, presses Run, and withdraws. Each agent wallet is a separate treasury: USDC, stocks held as shares, decisions, hashes, and the result against holding. A second visitor sees only their own agent wallets.
 
-The home page is visible before a wallet connects: stat row, both agent cards, markets, and the worker log. The books themselves stay hidden until a wallet is accepted.
+The home page is visible before a wallet connects: stat row, both agent cards, markets, and the worker log. The treasuries stay hidden until the visitor signs in.
 
 ## Rules that do not get waived
 
@@ -15,11 +15,11 @@ The home page is visible before a wallet connects: stat row, both agent cards, m
 3. Every control shows `:focus-visible` (2px accent outline, offset 3px). Hit areas are at least 44px.
 4. `prefers-reduced-motion` is respected. No sideways scroll at 390px. `overflow-x: clip` on `html` and `body`.
 5. No invented figures. A missing value is a sentence ("No published value", "Pool price not wired", "No decisions yet."). It is never a zero or a dash.
-6. Color is never the only signal. Buy, Sell, Refuse, Wait, Paper, Stale, Live, and Above threshold are words.
+6. Color is never the only signal. Buy, Sell, Refuse, Wait, Stale, Live, Deposit, Withdraw, and Above threshold are words.
 7. Numbers use `.num` (Geist Mono, tabular). A negative gap uses the minus sign (U+2212) and the unit: `−124 bps`. Times are UTC, `YYYY-MM-DD HH:MM UTC`.
 8. Formatting lives in `lib/format.ts` and is tested. Display prices are 2 to 4 decimals. The full stored value goes in a `title`.
-9. A paper row is labeled Paper and never looks like a Base transaction. A hash links only when the log has one.
-10. The shared worker log is labeled as such. It is never shown as a wallet's book. Its buy and sell rows are signals, not fills. No custody wording.
+9. A hash links only when the log has one. A decision written before its swap lands shows Pending, not a hash.
+10. The shared worker log is labeled as such. It is never shown as a visitor's treasury. Its buy and sell rows are signals, not fills. Before a deposit, the page says plainly that the agent wallet is held by Stackr's server and withdraws only to the visitor's wallet.
 
 ## Material
 
@@ -76,6 +76,9 @@ Components: `NavBar` (`components/nav.tsx`), `StatRow` (`components/stats.tsx`),
 | Stale published value | The status word "Stale". |
 | Refusal | A normal row, in `--text`. Not an alert. |
 | Research agent | "Not built yet", and Run is replaced by a sentence. |
+| Signed in, no agent wallet | The card says what the agent does and offers "Create agent wallet". |
+| Agent wallet, no USDC | The deposit address, the custody sentence, and "Send USDC to start". |
+| US visitor | "Tokenized stocks are not offered to US persons." No agent wallet is created. |
 
 ## Gap meter
 
@@ -83,7 +86,7 @@ Each watched name shows `|gap| / threshold` as a bar capped at 100%, the signed 
 
 ## Copy
 
-Name the thing and say what happened. Use "published value", "pool price", "gap", "refuse", "paper". Do not write a model note as if it chose the order. The rule chooses.
+Name the thing and say what happened. Use "published value", "pool price", "gap", "refuse", "treasury", "agent wallet". Do not write a model note as if it chose the order. The rule chooses.
 
 ## Check before a visual change
 

@@ -1,6 +1,6 @@
 # Research agent
 
-Paper book. One position per name. It proposes buy, sell, or wait for the company behind a B20 token. It reads the same published value and pool price as the gap agent, and it does not send the gap agent's swap.
+Real trades, from the visitor's research-agent wallet. One position per name. It decides buy, sell, or wait for the company behind a B20 token, and swaps inside `MAX_TRADE_USD` when the decision is buy or sell. It reads the same published value and pool price as the gap agent. It never touches the gap agent's wallet.
 
 The model may classify an event and write the thesis. Scores, gates, and the premium check are code. A failed gate refuses. The model does not edit the number and does not get a second vote.
 
@@ -72,22 +72,22 @@ No material event, after a search that succeeded, is 50. A search that failed is
 
 **Buy**, all of these:
 
-1. No open paper position in that name.
+1. No open position in that name in this agent wallet.
 2. Revenue growth and operating cash flow pass.
 3. Close above SMA20 above SMA50.
 4. Coverage at least 80%, filings not stale, sentiment known.
 5. IDS at least 65.
 6. The proposal says buy, and no unresolved adverse event is sitting in the report.
 7. Pool price is at most 2% above the published value. A larger premium stores wait, reason `excessive premium`.
-8. The paper book can afford the cap.
+8. The agent wallet holds enough USDC for the trade size (the cap, or less if the wallet holds less).
 
-**Sell**, when a position is open, on the SMA20 exit or when the report says the thesis broke. Then the same freshness and cap checks apply to the paper fill. Selling while the pool is above the published value is allowed. Selling more than 2% below the published value waits, reason `excessive discount`, and the position stays open with that reason visible.
+**Sell**, when a position is open, on the SMA20 exit or when the report says the thesis broke. Then the same freshness, pool-depth, and cap checks apply to the sell swap. Selling while the pool is above the published value is allowed. Selling more than 2% below the published value waits, reason `excessive discount`, and the position stays open with that reason visible.
 
 **Wait** is the stored action whenever a gate fails. The refused proposal stays on the row next to the wait, so a blocked buy is not shown as a recommendation to hold.
 
 ## What a row stores
 
-Agent name `research`, symbol, time, published value, pool price, premium or discount, FCS, TCS, SS, IDS, coverage, the mandatory gate results, the proposed action, the final action, the reason, the thesis in a few sentences, and the filing ids used. No transaction hash. The gap agent's row for that tick stays a different row.
+Agent name `research`, symbol, time, published value, pool price, premium or discount, FCS, TCS, SS, IDS, coverage, the mandatory gate results, the proposed action, the final action, the reason, the thesis in a few sentences, and the filing ids used. The agent wallet, and the transaction hash once the swap lands. The row is written before the swap is sent. The gap agent's row for that tick stays a different row.
 
 ## Same tick, other book
 

@@ -5,6 +5,8 @@ export type Config = {
   minGapBps: number;
   maxTradeUsd: number;
   tickMs: number;
+  /** Signs the login cookie. Null until set; routes that need it refuse to run without it. */
+  sessionSecret: string | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -20,6 +22,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     minGapBps: numberFrom(env.MIN_GAP_BPS, 100),
     maxTradeUsd: numberFrom(env.MAX_TRADE_USD, 25),
     tickMs: numberFrom(env.TICK_MS, 300_000),
+    sessionSecret: env.SESSION_SECRET || null,
   };
 }
 
