@@ -1,3 +1,5 @@
+import { humanMultiplier } from "./poolMath";
+
 const TOKEN_LIST = "https://api.coinbase.com/v1/tokenized-stocks";
 
 export type PublishedQuote = {
@@ -5,6 +7,7 @@ export type PublishedQuote = {
   published: number | null;
   updatedAt: string | null;
   contractAddress: string | null;
+  multiplier: number | null;
 };
 
 type TokenRecord = {
@@ -12,29 +15,32 @@ type TokenRecord = {
   contract_address?: string;
   nav_price?: number | string;
   nav_price_updated_at?: string;
+  multiplier?: number | string;
 };
 
-/**
- * Published value only. The pool price is a later phase: a thin pool can print
- * a gap that an order cannot capture, and this scaffold does not invent one.
- */
+/** Published value from the public token list. `nav_price` is already per token. */
 export async function fetchPublished(symbol: string): Promise<PublishedQuote> {
   const record = await findToken(symbol);
   if (!record) {
-    return { symbol, published: null, updatedAt: null, contractAddress: null };
+    return { symbol, published: null, updatedAt: null, contractAddress: null, multiplier: null };
   }
-  const published = toNumber(record.nav_price);
   return {
     symbol,
-    published,
+    published: toNumber(record.nav_price),
     updatedAt: record.nav_price_updated_at ?? null,
     contractAddress: record.contract_address ?? null,
+    multiplier: humanMultiplier(record.multiplier),
   };
+}
+
+/** The pool reader exists. A failed quote is a missing price, not an unwired reader. */
+export function poolReaderIsWired(): boolean {
+  return true;
 }
 
 async function findToken(symbol: string): Promise<TokenRecord | null> {
   let pageToken: string | undefined;
-  for (let page = 0; page < 8; page += 1) {
+  for (let page = 0; page < 30; page += 1) {
     const url = new URL(TOKEN_LIST);
     url.searchParams.set("page_size", "100");
     if (pageToken) url.searchParams.set("page_token", pageToken);
@@ -58,9 +64,4 @@ function toNumber(value: number | string | undefined): number | null {
   if (value === undefined) return null;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-/** Pool reads land here in phase 1. Returning null forces a refusal. */
-export function readPoolPrice(_symbol: string): number | null {
-  return null;
 }

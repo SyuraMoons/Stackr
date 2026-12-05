@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "tick": "tsx worker/tick.ts",
-    "test": "tsx --test lib/rule.test.ts",
+    "test": "tsx --test lib/rule.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/session.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

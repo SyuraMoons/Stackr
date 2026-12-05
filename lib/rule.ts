@@ -26,12 +26,13 @@ export function decide(input: RuleInput): Decision {
   if (!(published > 0) || !(pool > 0)) {
     return { kind: "refuse", gapBps: null, reason: "non-positive price" };
   }
-  if (!feedFresh) {
-    return { kind: "refuse", gapBps: null, reason: "stale published value" };
-  }
 
   const gapBps = ((pool - published) / published) * 10_000;
   const rounded = Math.round(gapBps);
+
+  if (!feedFresh) {
+    return { kind: "refuse", gapBps: rounded, reason: "stale published value" };
+  }
 
   if (gapBps <= -minGapBps) {
     return {

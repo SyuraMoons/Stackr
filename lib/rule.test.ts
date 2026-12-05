@@ -22,6 +22,9 @@ test("refuses a gap inside the cost", () => {
 });
 
 test("refuses a stale or missing price", () => {
-  assert.equal(decide({ ...base, published: 100, pool: 90, feedFresh: false }).kind, "refuse");
+  const stale = decide({ ...base, published: 100, pool: 90, feedFresh: false });
+  assert.equal(stale.kind, "refuse");
+  assert.equal(stale.gapBps, -1000);
   assert.equal(decide({ ...base, published: null, pool: 90 }).kind, "refuse");
+  assert.equal(decide({ ...base, published: null, pool: 90 }).gapBps, null);
 });

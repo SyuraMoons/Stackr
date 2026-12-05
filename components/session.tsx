@@ -1,0 +1,401 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { BASE_USDC, baseChainRequest, isBaseChainId } from "@/lib/base";
+import { formatAmount, truncateAddress } from "@/lib/format";
+import { SESSION_COOKIE } from "@/lib/session";
+
+type Eip1193 = {
+  request: (args: { method: string; params?: readonly unknown[] }) => Promise<unknown>;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+};
+
+export type Session = {
+  address: string;
+  chainOk: boolean;
+  usdc: string | null;
+  usdcError: string | null;
+};
+
+function ethereumProvider(): Eip1193 | null {
+  if (typeof window === "undefined") return null;
+  const candidate = (window as Window & { ethereum?: Eip1193 }).ethereum;
+  if (!candidate || typeof candidate.request !== "function") return null;
+  return candidate;
+}
+
+function errorCode(error: unknown): number | null {
+  if (typeof error !== "object" || error === null || !("code" in error)) return null;
+  const code = (error as { code: unknown }).code;
+  if (typeof code === "number") return code;
+  if (typeof code === "string" && /^-?\d+$/.test(code)) return Number(code);
+  return null;
+}
+
+function accountList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function sameAddress(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function blankSession(address: string): Session {
+  return { address, chainOk: true, usdc: null, usdcError: null };
+}
+
+function usdcLine(session: Session): { text: string; numeric: boolean } {
+  if (session.usdcError) return { text: session.usdcError, numeric: false };
+  if (!session.chainOk) return { text: "Switch this wallet to Base.", numeric: false };
+  if (!session.usdc) return { text: "Reading the balance.", numeric: false };
+  return { text: `${session.usdc} USDC`, numeric: true };
+}
+
+function writeStoredAddress(address: string | null): void {
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  try {
+    if (address) sessionStorage.setItem(SESSION_COOKIE, address);
+    else sessionStorage.removeItem(SESSION_COOKIE);
+  } catch {
+    // Storage can throw in private mode. The cookie still carries the session.
+  }
+  if (address) {
+    document.cookie = `${SESSION_COOKIE}=${encodeURIComponent(address)}; Path=/; SameSite=Lax${secure}`;
+    return;
+  }
+  document.cookie = `${SESSION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+}
+
+function readStoredAddress(): string | null {
+  try {
+    return sessionStorage.getItem(SESSION_COOKIE);
+  } catch {
+    return null;
+  }
+}
+
+async function checksum(address: string): Promise<string> {
+  const { getAddress } = await import("viem");
+  return getAddress(address);
+}
+
+async function readUsdc(provider: Eip1193, account: string): Promise<string> {
+  const { createPublicClient, custom, erc20Abi, formatUnits, getAddress } = await import("viem");
+  const { base } = await import("viem/chains");
+  const client = createPublicClient({
+    chain: base,
+    transport: custom({
+      request: (args) => provider.request(args),
+    }),
+  });
+  const units = await client.readContract({
+    address: getAddress(BASE_USDC),
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: [getAddress(account)],
+  });
+  return formatUnits(units, 6);
+}
+
+async function ensureBase(provider: Eip1193): Promise<"ok" | "rejected" | "failed"> {
+  const current = await provider.request({ method: "eth_chainId" });
+  if (isBaseChainId(current)) return "ok";
+  try {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: baseChainRequest.chainId }],
+    });
+    return "ok";
+  } catch (error) {
+    if (errorCode(error) === 4001) return "rejected";
+    if (errorCode(error) !== 4902) return "failed";
+  }
+  try {
+    await provider.request({
+      method: "wallet_addEthereumChain",
+      params: [baseChainRequest],
+    });
+    return "ok";
+  } catch (error) {
+    if (errorCode(error) === 4001) return "rejected";
+    return "failed";
+  }
+}
+
+export type SessionValue = {
+  session: Session | null;
+  balance: { text: string; numeric: boolean } | null;
+  busy: boolean;
+  note: string | null;
+  /** True when the wallet is on a chain other than Base. */
+  wrongChain: boolean;
+  connect: () => Promise<void>;
+  disconnect: () => void;
+  run: () => Promise<void>;
+};
+
+const SessionContext = createContext<SessionValue | null>(null);
+
+export function useSession(): SessionValue {
+  const value = useContext(SessionContext);
+  if (!value) throw new Error("useSession needs a SessionProvider.");
+  return value;
+}
+
+/** Children render only once a wallet is accepted. Otherwise the visitor sees a Connect prompt. */
+export function RequireSession({ children }: { children: ReactNode }) {
+  const { session, busy, note, connect } = useSession();
+  if (session) return <>{children}</>;
+  return (
+    <section className="card prompt" aria-label="Connect a wallet">
+      <h2>Connect a wallet to see this book</h2>
+      <p className="soft">
+        Each book belongs to one Base address. Connect a wallet and its rows appear here.
+      </p>
+      <button type="button" className="action" onClick={() => void connect()} disabled={busy}>
+        Connect wallet
+      </button>
+      {note ? (
+        <p className="soft" role="status">
+          {note}
+        </p>
+      ) : null}
+      <noscript>
+        <p className="soft">Connecting a wallet needs JavaScript in this browser.</p>
+      </noscript>
+    </section>
+  );
+}
+
+export function SessionProvider({
+  initialAddress,
+  children,
+}: {
+  initialAddress: string | null;
+  children: ReactNode;
+}) {
+  const [session, setSession] = useState<Session | null>(() =>
+    initialAddress ? blankSession(initialAddress) : null,
+  );
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const generation = useRef(0);
+  const address = session?.address ?? null;
+
+  const applyBalance = useCallback((nextAddress: string, chainOk: boolean) => {
+    const ticket = ++generation.current;
+    setSession((current) =>
+      current && sameAddress(current.address, nextAddress)
+        ? { ...current, chainOk, usdc: null, usdcError: null }
+        : current,
+    );
+    if (!chainOk) return;
+    const provider = ethereumProvider();
+    if (!provider) {
+      setSession((current) =>
+        current && sameAddress(current.address, nextAddress)
+          ? { ...current, usdcError: "No wallet found in this browser." }
+          : current,
+      );
+      return;
+    }
+    void readUsdc(provider, nextAddress)
+      .then((raw) => {
+        if (ticket !== generation.current) return;
+        const formatted = formatAmount(raw);
+        setSession((current) =>
+          current && sameAddress(current.address, nextAddress)
+            ? {
+                ...current,
+                chainOk: true,
+                usdc: formatted,
+                usdcError: formatted ? null : "Could not read the USDC balance.",
+              }
+            : current,
+        );
+      })
+      .catch(() => {
+        if (ticket !== generation.current) return;
+        setSession((current) =>
+          current && sameAddress(current.address, nextAddress)
+            ? { ...current, usdc: null, usdcError: "Could not read the USDC balance." }
+            : current,
+        );
+      });
+  }, []);
+
+  const openSession = useCallback(
+    (nextAddress: string, chainOk: boolean) => {
+      writeStoredAddress(nextAddress);
+      setSession(blankSession(nextAddress));
+      applyBalance(nextAddress, chainOk);
+    },
+    [applyBalance],
+  );
+
+  useEffect(() => {
+    const expected = readStoredAddress() ?? initialAddress;
+    if (!expected) return;
+    let cancelled = false;
+
+    const verify = () => {
+      const provider = ethereumProvider();
+      if (!provider) {
+        setSession((current) =>
+          current && sameAddress(current.address, expected)
+            ? { ...current, usdc: null, usdcError: "No wallet found in this browser." }
+            : current,
+        );
+        return;
+      }
+      void provider
+        .request({ method: "eth_accounts" })
+        .then(async (value) => {
+          if (cancelled) return;
+          const match = accountList(value).find((account) => sameAddress(account, expected));
+          if (!match) {
+            writeStoredAddress(null);
+            setSession(null);
+            return;
+          }
+          const nextAddress = await checksum(match);
+          const chainId = await provider.request({ method: "eth_chainId" });
+          if (cancelled) return;
+          openSession(nextAddress, isBaseChainId(chainId));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          writeStoredAddress(null);
+          setSession(null);
+        });
+    };
+
+    verify();
+    window.addEventListener("ethereum#initialized", verify);
+    return () => {
+      cancelled = true;
+      generation.current += 1;
+      window.removeEventListener("ethereum#initialized", verify);
+    };
+  }, [initialAddress, openSession]);
+
+  useEffect(() => {
+    if (!address) return;
+    const provider = ethereumProvider();
+    if (!provider?.on) return;
+
+    const onAccounts = (value: unknown) => {
+      const accounts = accountList(value);
+      if (accounts.length === 0) {
+        generation.current += 1;
+        writeStoredAddress(null);
+        setSession(null);
+        setNote(null);
+        return;
+      }
+      void checksum(accounts[0])
+        .then(async (next) => {
+          if (sameAddress(next, address)) return;
+          const currentProvider = ethereumProvider();
+          if (!currentProvider) return;
+          const chainId = await currentProvider.request({ method: "eth_chainId" });
+          openSession(next, isBaseChainId(chainId));
+          setNote(null);
+        })
+        .catch(() => {
+          setNote("Could not read the wallet address.");
+        });
+    };
+
+    const onChain = (value: unknown) => {
+      applyBalance(address, isBaseChainId(value));
+    };
+
+    provider.on("accountsChanged", onAccounts);
+    provider.on("chainChanged", onChain);
+    return () => {
+      provider.removeListener?.("accountsChanged", onAccounts);
+      provider.removeListener?.("chainChanged", onChain);
+    };
+  }, [address, applyBalance, openSession]);
+
+  async function connect() {
+    setNote(null);
+    const provider = ethereumProvider();
+    if (!provider) {
+      setNote("No wallet found in this browser.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const accounts = accountList(await provider.request({ method: "eth_requestAccounts" }));
+      if (accounts.length === 0) {
+        setNote("The wallet was not accepted.");
+        return;
+      }
+      const nextAddress = await checksum(accounts[0]);
+      const chain = await ensureBase(provider);
+      openSession(nextAddress, chain === "ok");
+    } catch (error) {
+      if (errorCode(error) === 4001) setNote("The wallet was not accepted.");
+      else setNote("The wallet could not be opened.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function run() {
+    if (!session) return;
+    setNote(null);
+    const provider = ethereumProvider();
+    if (!provider) {
+      setNote("No wallet found in this browser.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const chain = await ensureBase(provider);
+      applyBalance(session.address, chain === "ok");
+      if (chain !== "ok") {
+        setNote("This wallet is not on Base.");
+        return;
+      }
+      setNote("No decision was written. The tick does not record this wallet yet.");
+    } catch {
+      setNote("This wallet is not on Base.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function disconnect() {
+    generation.current += 1;
+    writeStoredAddress(null);
+    setSession(null);
+    setNote(null);
+  }
+
+  const balance = session ? usdcLine(session) : null;
+  const value: SessionValue = {
+    session,
+    balance,
+    busy,
+    note,
+    wrongChain: session ? !session.chainOk : false,
+    connect,
+    disconnect,
+    run,
+  };
+
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}

@@ -8,4 +8,7 @@ export type DecisionRow = {
   kind: "buy" | "sell" | "refuse";
   reason: string;
   txHash: string | null;
+  contractAddress?: string | null;
+  multiplier?: number | null;
+  roundTripBps?: number | null;
 };
