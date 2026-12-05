@@ -58,7 +58,7 @@ The research book is paper, stored on the same session. Its fill is not a Base t
 
 ## Same prices, two orders
 
-Defaults: the gap agent needs a gap of at least 1% (`MIN_GAP_BPS` 100). The research agent refuses a new buy above a 2% premium. A sell for the research agent follows its own exit rule (close back under SMA20, or a broken thesis), not the premium.
+Defaults: the gap agent needs a gap of at least 1% (`MIN_GAP_BPS` 100), or the pool's measured round-trip cost if that is higher. The cases below assume a round trip under 1%. The research agent refuses a new buy above a 2% premium. A sell for the research agent follows its own exit rule (close back under SMA20, or a broken thesis), not the premium.
 
 | Pool vs published value | Gap agent | Research agent |
 |---|---|---|

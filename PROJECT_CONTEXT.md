@@ -23,7 +23,7 @@ Same watched list, same published value, same pool price, same size cap (`MAX_TR
 1. **Gap agent. The session wallet.** On Run, read Coinbase's published value and the Base pool price. Record time, ticker, both prices, the gap, and the decision **before** any swap. Trade that wallet's USDC only if the gap is larger than fees plus slippage, the feed is fresh, the size is inside the cap, and the session is not in the US. Otherwise refuse. A model may write a note under the row after the rule has run. If they disagree, the rule wins. This is the check a mint-and-redeem desk runs, cut down to a pool swap. The funds stay in the visitor's wallet. Stackr does not hold them.
 2. **Research agent. Paper book.** Score the underlying company, then propose buy, sell, or wait. The model may propose. It cannot change a score, skip a mandatory gate, or send a transaction. A new buy also has to pass an execution check: do not pay more than 2% above the published value. A wide discount does not force a buy, and it does not block one. The company gates do that. Paper fills stay labeled as paper.
 
-The default cost gap is 1% (`MIN_GAP_BPS` 100). Inside that band the gap agent refuses and the research agent may still buy a company that passes its gates. Past a 2% premium the gap agent sells and the research agent will not open a buy. The worked cases are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+The default cost gap is 1% (`MIN_GAP_BPS` 100) as a floor. The worker raises it to the pool's measured round-trip cost when that is higher, and refuses when the round trip cannot be measured. Inside that band the gap agent refuses and the research agent may still buy a company that passes its gates. Past a 2% premium the gap agent sells and the research agent will not open a buy. The worked cases are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 Watched names start small: liquid tickers that have a NAV feed and a real pool, NVDAc, TSLAc, and AAPLc. The list is fixed before looking at results. The research agent ships NVDAc first, then the other two.
 
@@ -57,7 +57,7 @@ Checked against the Base docs on 4 Dec 2026. The pages are [Tokenized Stocks API
 - B20 tokenized stocks: ERC-20, addresses start with `0xb2000000`, 8 decimals. Identify a token by `contract_address` from the list. Name and symbol can change onchain. Dividends and splits change `uiMultiplier()`. Use `balanceOfUI` when a balance is shown as shares. One token is not permanently one share.
 - `nav_price` is already the token reference: the share price times the current multiplier. Compare it with the pool price per token. Apply the multiplier again only on a balance, via `balanceOfUI`. Applying it to the price and the balance counts the same split or dividend twice.
 - Token list: https://api.coinbase.com/v1/tokenized-stocks — public, read-only, no key. Page until `next_page_token` is absent. A missing `nav_price` is not a price. The API does not return a wallet's positions or profit. Both books' scores against holding come from this app's log.
-- NAV feeds: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds — Chainlink proxies, 8 decimals, total-return values. The feed moves on a 0.5% change or at least every 24 hours. Nights, weekends, holidays, and corporate actions freeze it on the last value. Both agents refuse a new buy when `nav_price_updated_at` is stale. The registry those feeds read is `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD`.
+- NAV feeds: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds — Chainlink proxies, 8 decimals, total-return values. The feed moves on a 0.5% change or at least every 24 hours. Nights, weekends, holidays, and corporate actions freeze it on the last value. The gap agent refuses any trade, buy or sell, and the research agent refuses a new buy, when `nav_price_updated_at` is stale. The registry those feeds read is `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD`.
 - The pool price is a different market (Aerodrome is the main venue). The oracle does not read the pool. A thin pool can print a gap a real order cannot capture. The gap agent ignores pools too thin to fill `MAX_TRADE_USD`.
 - Secondary transfers are permissionless. Mint and redeem stay with authorized participants. A policy can still block an address. Before a gap-agent swap, refuse when `paused_features` is set or `isAuthorized` is false for that wallet.
 - These tokens are for people outside the United States. A US session is refused before any swap. The connected wallet can swap only after the gap rule passes.
@@ -68,14 +68,14 @@ Checked against the Base docs on 4 Dec 2026. The pages are [Tokenized Stocks API
 ## Stack
 
 - Next.js page for the public record. One app. The worker and the page share `lib/` and one SQLite file.
-- Coinbase Developer Platform for the Base RPC. Key in env only, never committed. Signup credits from Builder Stack cover that. The trading balance is the connected wallet, not a server wallet. No second data vendor.
+- Coinbase Developer Platform for the Base RPC. Key in env only, never committed. Signup credits from Builder Stack can cover that; the default today is the public Base RPC. The trading balance is the connected wallet, not a server wallet. No second data vendor.
 - viem for reads.
 - Research scores are deterministic TypeScript. The model may classify a filing event and write the thesis. It does not write the numbers.
 - No second RPC vendor, no login account, no paid data API, no second service for the first research book. The session is a connected Base wallet.
 
 ## Build order
 
-1. Log published value versus pool price for the fixed list, a few times a day, including fees. Count gaps that could survive a round trip.
+1. Log published value versus pool price for the fixed list every tick (default 5 minutes), including fees. Count gaps that could survive a round trip.
 2. If none do, the gap agent ships the refusal log. Do not invent trades for that book. The research agent still records paper decisions on those same prices.
 3. If some do, a connected wallet can take the swap, inside the cap, after the row is written and the visitor accepts. A US session records a refusal instead.
 4. Session page with both books, demo video, X post, quest form.
