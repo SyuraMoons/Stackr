@@ -58,7 +58,7 @@ Computed from completed daily candles of the underlying stock.
 
 Mandatory for a new buy: latest completed close above SMA20, and SMA20 above SMA50. Missing close, SMA20, or SMA50 blocks the buy. SMA200 is context. If it is missing, say so. Do not invent it.
 
-Mandatory exit while a position is open: completed close back under SMA20. That exit does not wait for filings, sentiment, or IDS. A weak fundamental score alone does not liquidate.
+Mandatory exit while a position is open: completed close back under SMA20. That exit does not wait for filings, sentiment, or IDS. It still passes the execution check under "Sell" below: if the pool is more than 2% under the published value, the sell waits with reason `excessive discount` and the position stays open, flagged. A weak fundamental score alone does not liquidate.
 
 ### Sentiment score (SS)
 

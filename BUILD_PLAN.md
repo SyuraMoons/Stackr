@@ -16,12 +16,14 @@ The Base pages below were checked against this plan on 4 Dec 2026. They do not a
 - [Builder Stack](https://docs.base.org/get-started/builder-stack) is credits. Use the Coinbase Developer Platform signup credits for the RPC. The trading balance is the connected wallet. Do not add Birdeye, CoinGecko, or another price API to get a number the token list already publishes.
 - [Assign User Attributes](https://docs.base.org/build-on-base/assign-user-attributes): a [Builder Code](https://docs.base.org/specifications/builder-codes/for-agent-developers) goes on a swap from the connected wallet. Base Verify stays out. The session is the wallet address, not an account.
 
-## Phase 0 — scaffold
+**Status, 5 Dec 2026.** Phase 0 done. Phase 1 is in code and logging (published value, Aerodrome pool price, round-trip cost); it is done when the multi-day row count below exists. Phase 2 is partial: wallet connect and the USDC read work, but Run writes no decision and rows have no address. Phases 3 and the research track are not started. With the deadline on 12 Dec, the research agent is at risk: no daily-price source is chosen yet.
+
+## Phase 0 — scaffold (done)
 
 Done when `npm test` passes and `npm run dev` shows the empty page.
 
 - Rule in `lib/rule.ts`: buy, sell, or refuse. The model is not in this function.
-- Worker tick writes a row. Pool price is intentionally empty, so the row is a refusal.
+- Worker tick writes a row per watched stock.
 - Page reads that log.
 
 ## Phase 1 — prices, still no trades
@@ -30,7 +32,7 @@ Done when a few days of rows exist for NVDAc, TSLAc, and AAPLc, and each row has
 
 - Read `nav_price`, `nav_price_updated_at`, `contract_address`, and `multiplier` from the Coinbase token list. Store the address with the row. Refuse when `nav_price` is missing or the timestamp is older than the 24-hour heartbeat. Compare `nav_price` with the pool price per token. Do not multiply `nav_price` by `multiplier` again.
 - Read the Aerodrome pool price with viem, for that contract address. Ignore pools too thin to fill `MAX_TRADE_USD`.
-- Count rows whose absolute gap is larger than `MIN_GAP_BPS` after a round trip.
+- Count rows whose absolute gap is larger than the trade threshold: `max(MIN_GAP_BPS, measured round-trip bps)`. `MIN_GAP_BPS` is a floor, not the whole cost. An unmeasurable round trip refuses.
 
 Check: if that count is zero, the gap agent stops at the refusal log. Do not invent trades for that book. The research track still runs on these prices.
 
@@ -51,7 +53,7 @@ Done when one gap row for the connected address has a transaction hash, the row 
 - The visitor accepts the swap in their wallet. Stackr does not custody the USDC and does not fund a server wallet for them.
 - Register a Builder Code (`POST https://api.base.dev/v1/agents/builder-codes`) and append the ERC-8021 suffix on the swap. A tick that refuses does not need the code.
 - The app rejects the order in code before it is sent. Bankr may be the pipe. A prompt is not the cap. Also refuse when `paused_features` is set, the feed is frozen, or `isAuthorized` is false for that wallet.
-- A missing location check, or a US session, means no swap. Record that refusal.
+- A missing location check, or a US session, means no swap. Record that refusal. Open decision: a dapp cannot reliably know the visitor's country. Either rely on Bankr's location verification as the pipe, or add an explicit self-attestation plus geo check. Pick one before building this phase.
 - The research agent does not send this swap.
 
 ## Research track

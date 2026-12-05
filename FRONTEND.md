@@ -19,7 +19,7 @@ The home page is visible before a wallet connects: stat row, both agent cards, m
 7. Numbers use `.num` (Geist Mono, tabular). A negative gap uses the minus sign (U+2212) and the unit: `−124 bps`. Times are UTC, `YYYY-MM-DD HH:MM UTC`.
 8. Formatting lives in `lib/format.ts` and is tested. Display prices are 2 to 4 decimals. The full stored value goes in a `title`.
 9. A paper row is labeled Paper and never looks like a Base transaction. A hash links only when the log has one.
-10. The shared worker log is labeled as such. It is never shown as a wallet's book. No custody wording.
+10. The shared worker log is labeled as such. It is never shown as a wallet's book. Its buy and sell rows are signals, not fills. No custody wording.
 
 ## Material
 

@@ -1,3 +1,4 @@
+import "./env";
 import { getAddress, type Address } from "viem";
 import { loadConfig } from "../lib/config";
 import { insertDecision } from "../lib/db";
