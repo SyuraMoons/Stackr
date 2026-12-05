@@ -1,0 +1,41 @@
+import { loadConfig } from "@/lib/config";
+import { readMarket } from "@/lib/market";
+import { runAgent } from "@/lib/runAgent";
+import { realRunDeps } from "@/lib/runDeps";
+import { isResponse, jsonError, jsonOk, parseAgent, routeContext, walletOr404 } from "@/lib/walletRoute";
+
+export const dynamic = "force-dynamic";
+/** A run reads prices and may send an approval and a swap per symbol, each waiting on a receipt. */
+export const maxDuration = 300;
+
+type Params = { params: Promise<{ agent: string }> };
+
+/**
+ * Runs the signed-in owner's agent once, now. The wallet is the session owner's, never one named in
+ * the request. It goes through the same `runAgent` as the worker, so the lock and the guard are shared.
+ */
+export async function POST(request: Request, { params }: Params) {
+  const context = await routeContext(request, true);
+  if (isResponse(context)) return context;
+  const agent = parseAgent((await params).agent);
+  if (!agent) return jsonError(400, "agent must be gap or research.");
+  if (agent !== "gap") return jsonError(400, "Only the gap agent can run today.");
+  const wallet = walletOr404(context, agent);
+  if (isResponse(wallet)) return wallet;
+
+  const config = loadConfig();
+  try {
+    const market = await readMarket(config);
+    const report = await runAgent(wallet, market, realRunDeps(config));
+    if (report.status === "busy") {
+      return jsonError(409, "This wallet is already running, or a withdrawal is in progress. Try again in a moment.");
+    }
+    if (report.status === "unfunded") {
+      return jsonError(409, "This wallet holds no USDC yet. Send USDC to its address first.");
+    }
+    return jsonOk({ outcomes: report.outcomes });
+  } catch (error) {
+    console.error("run failed", error);
+    return jsonError(502, "The run could not finish. Nothing was recorded as filled; check the decision log.");
+  }
+}

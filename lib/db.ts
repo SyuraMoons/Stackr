@@ -92,6 +92,12 @@ export function openDatabase(path: string): DatabaseSync {
       tx_hash TEXT NOT NULL UNIQUE,
       recorded_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS wallet_locks (
+      wallet_id INTEGER PRIMARY KEY REFERENCES agent_wallets (id),
+      holder TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
   `);
   const ledgerColumns = new Set(
     (database.prepare("PRAGMA table_info(ledger)").all() as { name: string }[]).map((column) => column.name),
@@ -145,9 +151,10 @@ export function eligibilityForOwner(path: string, owner: string): { allowed: boo
   return rows.map((row) => ({ allowed: row.allowed === 1, country: row.country, reason: row.reason }));
 }
 
-export function insertDecision(path: string, row: NewDecision): void {
+/** Returns the new row's id, so a swap can settle it afterwards. */
+export function insertDecision(path: string, row: NewDecision): number {
   const db = openDatabase(path);
-  db.prepare(
+  const result = db.prepare(
     `INSERT INTO decisions
       (recorded_at, symbol, published, pool, gap_bps, kind, reason, tx_hash, contract_address, multiplier, round_trip_bps, owner, agent_wallet)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -166,6 +173,37 @@ export function insertDecision(path: string, row: NewDecision): void {
     row.owner?.toLowerCase() ?? null,
     row.agentWallet?.toLowerCase() ?? null,
   );
+  return Number(result.lastInsertRowid);
+}
+
+/** Records how a decision ended: the swap's hash, or why it did not go through. Never invents a hash. */
+export function settleDecision(
+  path: string,
+  id: number,
+  outcome: { txHash: string | null; reason: string; kind?: DecisionRow["kind"] },
+): void {
+  const db = openDatabase(path);
+  db.prepare("UPDATE decisions SET tx_hash = ?, reason = ?, kind = COALESCE(?, kind) WHERE id = ?").run(
+    outcome.txHash === null ? null : outcome.txHash.toLowerCase(),
+    outcome.reason,
+    outcome.kind ?? null,
+    id,
+  );
+}
+
+/** Newest first, for one agent wallet. */
+export function decisionsForWallet(path: string, agentWallet: string, limit: number): DecisionRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare(
+      `SELECT ${decisionColumns}
+       FROM decisions
+       WHERE agent_wallet = ?
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(agentWallet.toLowerCase(), limit) as StoredDecision[];
+  return rows.map(toDecision);
 }
 
 type StoredDecision = {
@@ -321,6 +359,36 @@ export function walletsForOwner(path: string, owner: string): AgentWalletRow[] {
     .prepare("SELECT * FROM agent_wallets WHERE owner = ? ORDER BY id")
     .all(owner.toLowerCase()) as StoredWallet[];
   return rows.map(toWallet);
+}
+
+/** Every wallet of one agent on one network, oldest first. */
+export function walletsForNetwork(path: string, network: string, agent: AgentId): AgentWalletRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare("SELECT * FROM agent_wallets WHERE network = ? AND agent = ? ORDER BY id")
+    .all(network, agent) as StoredWallet[];
+  return rows.map(toWallet);
+}
+
+/**
+ * One holder at a time per wallet, across processes. The worker and the Run route are separate
+ * processes, so a lock in memory would not stop both acting on the same wallet.
+ * A lock that outlives `ttlMs` (a crashed holder) can be taken over.
+ */
+export function tryLockWallet(path: string, walletId: number, holder: string, ttlMs: number, now = Date.now()): boolean {
+  const db = openDatabase(path);
+  const result = db
+    .prepare(
+      `INSERT INTO wallet_locks (wallet_id, holder, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT (wallet_id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+       WHERE wallet_locks.expires_at <= ?`,
+    )
+    .run(walletId, holder, now + ttlMs, now);
+  return Number(result.changes) > 0;
+}
+
+export function unlockWallet(path: string, walletId: number, holder: string): void {
+  openDatabase(path).prepare("DELETE FROM wallet_locks WHERE wallet_id = ? AND holder = ?").run(walletId, holder);
 }
 
 /** Returns false when this transaction was already recorded. */

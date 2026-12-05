@@ -19,7 +19,7 @@ export function RunButton({ agent, runnable }: { agent: AgentId; runnable: boole
         className="action"
         disabled={busy}
         aria-busy={busy}
-        onClick={() => void (session ? run() : connect())}
+        onClick={() => void (session ? run(agent) : connect())}
       >
         {session ? "Run" : "Connect to run"}
       </button>

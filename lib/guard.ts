@@ -1,4 +1,13 @@
-import { decodeFunctionData, encodeFunctionData, erc20Abi, parseAbi, type Address, type Hex } from "viem";
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionData,
+  erc20Abi,
+  parseAbi,
+  type Address,
+  type Hex,
+} from "viem";
 
 /**
  * The signing guard. The server holds the agent wallets' keys, so every transaction passes through
@@ -7,15 +16,39 @@ import { decodeFunctionData, encodeFunctionData, erc20Abi, parseAbi, type Addres
  * Allowed:
  *   - a transfer of USDC, a watched token, or ETH to the owner (a withdrawal),
  *   - an approve of USDC or a watched token to the router, inside the cap,
- *   - one exactInputSingle on the router between USDC and a watched token, inside the cap and slippage.
+ *   - one single-pool exact-input swap through the router's `execute`, between USDC and a watched token's
+ *     own pool, inside the cap and slippage, paid by the wallet and delivered back to it.
  * Everything else is refused, including anything with extra calldata.
  */
 
-export const routerAbi = parseAbi([
-  "function exactInputSingle((address tokenIn, address tokenOut, int24 tickSpacing, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
-]);
+/** Aerodrome's Metarouter (a universal router): one entry point that runs a list of commands. */
+export const routerAbi = parseAbi(["function execute(bytes commands, bytes[] inputs, uint256 deadline) payable"]);
 
-export const TICK_SPACING = 10;
+/** The only command the guard allows: an exact-input swap through concentrated-liquidity pools. */
+export const CL_SWAP_EXACT_IN: Hex = "0x00";
+
+/** ABI of the swap command's input (`SwapExactInParams`). `amountIn.mode` 0 is an exact amount. */
+export const swapExactInParams = [
+  {
+    type: "tuple",
+    components: [
+      { name: "pools", type: "address[]" },
+      { name: "tokenIn", type: "address" },
+      {
+        name: "amountIn",
+        type: "tuple",
+        components: [
+          { name: "mode", type: "uint8" },
+          { name: "value", type: "uint256" },
+        ],
+      },
+      { name: "payerIsUser", type: "bool" },
+      { name: "minAmountOut", type: "uint256" },
+      { name: "recipient", type: "address" },
+    ],
+  },
+] as const;
+
 /** A swap deadline further away than this is refused. */
 export const MAX_DEADLINE_SECONDS = 600;
 
@@ -25,6 +58,8 @@ export type GuardToken = {
   decimals: number;
   /** USDC per token, from the pool. Needed to cap and price-check swaps that sell the token. */
   priceUsdc: number | null;
+  /** This token's USDC pool, the only pool a swap may use. Null when unknown, and swaps are refused. */
+  pool?: Address | null;
 };
 
 export type GuardContext = {
@@ -108,7 +143,7 @@ function checkErc20(to: Address, data: Hex, ctx: GuardContext): GuardResult {
 }
 
 /** The trade cap expressed in `token`'s own base units, or null when it cannot be priced. */
-function capInToken(token: Address, ctx: GuardContext): bigint | null {
+export function capInToken(token: Address, ctx: GuardContext): bigint | null {
   if (same(token, ctx.usdc)) return ctx.maxTradeUsdc;
   const watched = ctx.tokens.find((candidate) => same(candidate.address, token));
   const priceMicro = watched ? microPrice(watched.priceUsdc) : null;
@@ -117,7 +152,7 @@ function capInToken(token: Address, ctx: GuardContext): bigint | null {
   return (ctx.maxTradeUsdc * 10n ** BigInt(watched.decimals)) / priceMicro;
 }
 
-function microPrice(price: number | null): bigint | null {
+export function microPrice(price: number | null): bigint | null {
   if (price === null || !Number.isFinite(price) || price <= 0) return null;
   const micro = BigInt(Math.round(price * 1_000_000));
   return micro > 0n ? micro : null;
@@ -130,36 +165,53 @@ function checkSwap(data: Hex, ctx: GuardContext): GuardResult {
   } catch {
     return refuse("Unknown function on the router.");
   }
-  if (decoded.functionName !== "exactInputSingle") return refuse(`${decoded.functionName} is not allowed.`);
-  const [params] = decoded.args;
-  if (!canonical(routerAbi, "exactInputSingle", [params], data)) return refuse("Malformed swap data.");
+  if (decoded.functionName !== "execute") return refuse(`${decoded.functionName} is not allowed.`);
+  const [commands, inputs, deadlineValue] = decoded.args;
+  if (!canonical(routerAbi, "execute", [commands, inputs, deadlineValue], data)) return refuse("Malformed swap data.");
+  if (commands.toLowerCase() !== CL_SWAP_EXACT_IN || inputs.length !== 1) {
+    return refuse("The router call must be exactly one exact-input swap.");
+  }
 
+  let params;
+  try {
+    [params] = decodeAbiParameters(swapExactInParams, inputs[0]);
+  } catch {
+    return refuse("Malformed swap input.");
+  }
+  if (encodeAbiParameters(swapExactInParams, [params]).toLowerCase() !== inputs[0].toLowerCase()) {
+    return refuse("Malformed swap input.");
+  }
+
+  if (params.pools.length !== 1) return refuse("A swap must use exactly one pool.");
   if (!same(params.recipient, ctx.agentWallet)) return refuse("Swap output must come back to the agent wallet.");
-  if (params.tickSpacing !== TICK_SPACING) return refuse("Swap uses a pool the guard does not know.");
-  if (params.amountIn <= 0n) return refuse("Swap amount must be positive.");
+  // The router pulls the input from the wallet that called it. Anything else would spend the router's own balance.
+  if (!params.payerIsUser) return refuse("The wallet must pay for its own swap.");
+  if (params.amountIn.mode !== 0) return refuse("Swap amount must be an exact amount.");
+  const amountIn = params.amountIn.value;
+  if (amountIn <= 0n) return refuse("Swap amount must be positive.");
 
-  const deadline = Number(params.deadline);
-  if (params.deadline > BigInt(Number.MAX_SAFE_INTEGER) || deadline < ctx.nowSeconds) return refuse("Swap deadline has passed.");
+  const deadline = Number(deadlineValue);
+  if (deadlineValue > BigInt(Number.MAX_SAFE_INTEGER) || deadline < ctx.nowSeconds) return refuse("Swap deadline has passed.");
   if (deadline > ctx.nowSeconds + MAX_DEADLINE_SECONDS) return refuse("Swap deadline is too far away.");
 
+  // The pool decides the other side of the trade, so it has to be one of the watched tokens' own USDC pools.
+  const stock = ctx.tokens.find((token) => token.pool && same(token.pool, params.pools[0]));
+  if (!stock) return refuse("The pool is not a watched token's USDC pool.");
   const buying = same(params.tokenIn, ctx.usdc);
-  const selling = same(params.tokenOut, ctx.usdc);
-  if (buying === selling) return refuse("A swap must have USDC on exactly one side.");
-  const stockAddress = buying ? params.tokenOut : params.tokenIn;
-  const stock = ctx.tokens.find((token) => same(token.address, stockAddress));
-  if (!stock) return refuse("The other side of the swap is not a watched token.");
+  const selling = same(params.tokenIn, stock.address);
+  if (buying === selling) return refuse("A swap must spend USDC or the pool's token.");
 
   const priceMicro = microPrice(stock.priceUsdc);
   if (priceMicro === null) return refuse("No price for this token, so the swap cannot be capped or checked.");
 
   const stockUnit = 10n ** BigInt(stock.decimals);
   // Both amounts are in base units. `priceMicro` is USDC per whole token times 1e6.
-  const usdcIn = buying ? params.amountIn : (params.amountIn * priceMicro) / stockUnit;
+  const usdcIn = buying ? amountIn : (amountIn * priceMicro) / stockUnit;
   if (usdcIn > ctx.maxTradeUsdc) return refuse("Swap is larger than the trade cap.");
 
-  const expectedOut = buying ? (params.amountIn * stockUnit) / priceMicro : (params.amountIn * priceMicro) / stockUnit;
+  const expectedOut = buying ? (amountIn * stockUnit) / priceMicro : (amountIn * priceMicro) / stockUnit;
   const floor = (expectedOut * BigInt(10_000 - ctx.maxSlippageBps)) / 10_000n;
-  if (params.amountOutMinimum < floor) return refuse("Swap allows more slippage than the limit.");
+  if (params.minAmountOut < floor) return refuse("Swap allows more slippage than the limit.");
 
   return { ok: true, kind: "swap" };
 }

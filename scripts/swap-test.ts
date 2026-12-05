@@ -7,12 +7,12 @@
  *   npx tsx scripts/swap-test.ts buy 5            # USDC -> NVDAc
  *   npx tsx scripts/swap-test.ts sell all         # NVDAc -> USDC
  *
- * Options:  --path cdp|direct   cdp = Coinbase swap API (default), direct = Aerodrome router
+ * Options:  --path cdp|direct   cdp = Coinbase swap API (default), direct = Aerodrome Metarouter
  *           --token NVDAc       any symbol in KNOWN_TOKENS
  *
  * Needs CDP_API_KEY_ID, CDP_API_KEY_SECRET, CDP_WALLET_SECRET in .env.local.
- * The direct path also needs AERODROME_CL_ROUTER and AERODROME_CL_QUOTER, copied from Aerodrome's
- * official deployments list. The script checks router.factory() against the pool factory before use.
+ * The direct path also needs AERODROME_CL_ROUTER (the Metarouter, see .env.example). It builds the swap
+ * with lib/swap.ts, the same code the agent uses, and checks the router's factory registry knows the pool.
  * Spends real money on mainnet. Every swap is capped by SWAP_TEST_MAX_USD (default 5).
  */
 import "../worker/env";
@@ -31,8 +31,12 @@ import {
 } from "viem";
 import { base } from "viem/chains";
 import { loadConfig } from "../lib/config";
-import { CL_FACTORY, knownToken, readPoolQuote, USDC } from "../lib/pool";
+import { checkTx } from "../lib/guard";
+import { guardContextFor } from "../lib/guardContext";
+import { networkInfo, STOCK_TOKEN_DECIMALS } from "../lib/network";
+import { knownToken, readPoolQuote, USDC } from "../lib/pool";
 import { fetchPublished } from "../lib/quotes";
+import { buildSwapTx, slippageFor } from "../lib/swap";
 
 const WALLET_NAME = "stackr-swap-test";
 const NETWORK = "base" as const;
@@ -43,13 +47,8 @@ const tokenAbi = parseAbi([
   "function balanceOfUI(address account) view returns (uint256)",
   "function uiMultiplier() view returns (uint256)",
 ]);
-const routerAbi = parseAbi([
-  "function factory() view returns (address)",
-  "function exactInputSingle((address tokenIn, address tokenOut, int24 tickSpacing, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
-]);
-const quoterAbi = parseAbi([
-  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, int24 tickSpacing, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
-]);
+const routerAbi = parseAbi(["function FACTORY_REGISTRY() view returns (address)"]);
+const registryAbi = parseAbi(["function targetToFactory(address target) view returns (address)"]);
 
 const config = loadConfig();
 const publicClient = createPublicClient({ chain: base, transport: http(config.rpcUrl) });
@@ -107,6 +106,9 @@ async function check() {
     .readContract({ address: token.address, abi: tokenAbi, functionName: "isAuthorized", args: [wallet.address] })
     .catch((error: Error) => `unreadable (${error.message.split("\n")[0]})`);
   console.log(`isAuthorized      ${authorized}`);
+  if (typeof authorized === "string") {
+    console.log("  ^ not callable on this token (it reverts). A policy block would show up as a failed dry run when swapping.");
+  }
   if (authorized === false) console.log("  ^ STOP: this wallet may not hold the token. That is the finding. Do not swap.");
 
   const published = await fetchPublished(token.symbol).catch(() => null);
@@ -141,23 +143,59 @@ async function swap(direction: Direction, path: string): Promise<Hex> {
   if (path !== "direct") throw new Error("--path must be cdp or direct");
 
   const routerEnv = process.env.AERODROME_CL_ROUTER;
-  const quoterEnv = process.env.AERODROME_CL_QUOTER;
-  if (!routerEnv || !quoterEnv) throw new Error("set AERODROME_CL_ROUTER and AERODROME_CL_QUOTER for --path direct");
+  if (!routerEnv) throw new Error("set AERODROME_CL_ROUTER for --path direct (see .env.example)");
   const router = getAddress(routerEnv);
-  const routerFactory = await publicClient.readContract({ address: router, abi: routerAbi, functionName: "factory" });
-  if (getAddress(routerFactory) !== CL_FACTORY) {
-    throw new Error(`router.factory() is ${routerFactory}, not the pool factory ${CL_FACTORY}. Wrong router.`);
+
+  const token = await resolveToken();
+  const buying = getAddress(direction.from) === getAddress(USDC);
+  const quote = await readPoolQuote({
+    rpcUrl: config.rpcUrl,
+    symbol: token.symbol,
+    tokenAddress: token.address,
+    maxTradeUsd: maxUsd,
+  });
+  if (!quote.ok) throw new Error(`no pool quote for ${token.symbol}: ${quote.reason}`);
+
+  // The router only swaps through pools its own registry knows. Check before spending gas on an approval.
+  const registry = await publicClient.readContract({ address: router, abi: routerAbi, functionName: "FACTORY_REGISTRY" });
+  const poolFactory = await publicClient.readContract({
+    address: registry,
+    abi: registryAbi,
+    functionName: "targetToFactory",
+    args: [quote.pool],
+  });
+  if (getAddress(poolFactory) === "0x0000000000000000000000000000000000000000") {
+    throw new Error(`The router's registry does not know pool ${quote.pool}. Wrong router for these pools.`);
   }
 
-  const quoted = await publicClient.simulateContract({
-    address: getAddress(quoterEnv),
-    abi: quoterAbi,
-    functionName: "quoteExactInputSingle",
-    args: [{ tokenIn: direction.from, tokenOut: direction.to, amountIn: direction.amount, tickSpacing: 10, sqrtPriceLimitX96: 0n }],
+  // The minimum output comes from the pool price, with slippage no wider than the limit.
+  const info = networkInfo(config, process.env);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const tx = buildSwapTx({
+    side: buying ? "buy" : "sell",
+    amountIn: direction.amount,
+    token: { symbol: token.symbol, address: token.address, decimals: STOCK_TOKEN_DECIMALS },
+    usdc: getAddress(USDC),
+    router,
+    pool: quote.pool,
+    wallet: getAddress(wallet.address),
+    priceUsdc: quote.price,
+    slippageBps: slippageFor(SLIPPAGE_BPS, SLIPPAGE_BPS),
+    nowSeconds,
+    dataSuffix: (config.builderCodeSuffix as Hex | null) ?? null,
   });
-  const expectedOut = quoted.result[0];
-  const minOut = (expectedOut * BigInt(10_000 - SLIPPAGE_BPS)) / 10_000n;
-  console.log(`quoter expects ${expectedOut} out, minimum ${minOut}`);
+  // The same guard the agent uses. A test swap the guard would refuse is not a test of the agent.
+  const guard = guardContextFor({
+    info: { ...info, router },
+    config,
+    owner: wallet.address,
+    agentWallet: wallet.address,
+    prices: { [token.symbol]: quote.price },
+    pools: { [token.symbol]: quote.pool },
+    nowSeconds,
+  });
+  const verdict = checkTx(tx, guard);
+  if (!verdict.ok) throw new Error(`The guard would refuse this swap: ${verdict.reason}`);
 
   const allowance = await publicClient.readContract({
     address: direction.from,
@@ -177,30 +215,11 @@ async function swap(direction: Direction, path: string): Promise<Hex> {
     console.log(`approve ${transactionHash}`);
   }
 
-  const params = {
-    tokenIn: direction.from,
-    tokenOut: direction.to,
-    tickSpacing: 10,
-    recipient: wallet.address,
-    deadline: BigInt(Math.floor(Date.now() / 1000) + 300),
-    amountIn: direction.amount,
-    amountOutMinimum: minOut,
-    sqrtPriceLimitX96: 0n,
-  };
-  // A dry run first. A wrong ABI or a policy block fails here, not on chain.
-  await publicClient.simulateContract({
-    account: wallet.address,
-    address: router,
-    abi: routerAbi,
-    functionName: "exactInputSingle",
-    args: [params],
-  });
+  // A dry run first. A wrong encoding or a policy block fails here, not on chain.
+  await publicClient.call({ account: wallet.address, to: tx.to, data: tx.data });
   const { transactionHash } = await wallet.sendTransaction({
     network: NETWORK,
-    transaction: {
-      to: router,
-      data: encodeFunctionData({ abi: routerAbi, functionName: "exactInputSingle", args: [params] }),
-    },
+    transaction: { to: tx.to, data: tx.data },
   });
   return transactionHash;
 }

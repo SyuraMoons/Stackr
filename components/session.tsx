@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { BASE_CHAIN_ID, BASE_USDC, baseChainRequest, isBaseChainId } from "@/lib/base";
+import type { AgentId } from "@/lib/agents";
 import { formatAmount, truncateAddress } from "@/lib/format";
 
 type Eip1193 = {
@@ -149,6 +150,22 @@ async function ensureBase(provider: Eip1193): Promise<"ok" | "rejected" | "faile
   }
 }
 
+type RunResponse = {
+  error?: string;
+  outcomes?: { symbol: string; kind: "buy" | "sell" | "refuse"; reason: string; txHash: string | null }[];
+};
+
+/** One line for the note under the Run button: what was sent, or why nothing was. */
+function summarizeRun(outcomes: NonNullable<RunResponse["outcomes"]>): string {
+  if (outcomes.length === 0) return "The agent had nothing to decide.";
+  const sent = outcomes.filter((outcome) => outcome.txHash !== null && outcome.kind !== "refuse");
+  if (sent.length > 0) {
+    return sent.map((outcome) => `${outcome.kind === "buy" ? "Bought" : "Sold"} ${outcome.symbol}, tx ${outcome.txHash}`).join(". ");
+  }
+  const first = outcomes[0];
+  return `No trade. ${first.symbol}: ${first.reason}`;
+}
+
 export type SessionValue = {
   session: Session | null;
   balance: { text: string; numeric: boolean } | null;
@@ -158,7 +175,8 @@ export type SessionValue = {
   wrongChain: boolean;
   connect: () => Promise<void>;
   disconnect: () => void;
-  run: () => Promise<void>;
+  /** Runs this agent once now, on the server, against the signed-in owner's agent wallet. */
+  run: (agent: AgentId) => Promise<void>;
 };
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -377,25 +395,20 @@ export function SessionProvider({
     }
   }
 
-  async function run() {
+  async function run(agent: AgentId) {
     if (!session) return;
     setNote(null);
-    const provider = ethereumProvider();
-    if (!provider) {
-      setNote("No wallet found in this browser.");
-      return;
-    }
     setBusy(true);
     try {
-      const chain = await ensureBase(provider);
-      applyBalance(session.address, chain === "ok");
-      if (chain !== "ok") {
-        setNote("This wallet is not on Base.");
+      const response = await fetch(`/api/wallets/${agent}/run`, { method: "POST" });
+      const body = (await response.json().catch(() => null)) as RunResponse | null;
+      if (!response.ok) {
+        setNote(body?.error ?? "The run could not finish.");
         return;
       }
-      setNote("No decision was written. The tick does not record this wallet yet.");
+      setNote(summarizeRun(body?.outcomes ?? []));
     } catch {
-      setNote("This wallet is not on Base.");
+      setNote("Could not reach the server.");
     } finally {
       setBusy(false);
     }

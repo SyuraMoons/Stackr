@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, getAddress, parseUnits, type Address, type Hex } from "viem";
-import { checkTx, routerAbi, type GuardContext } from "./guard.ts";
+import { encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, parseUnits, type Address, type Hex } from "viem";
+import { checkTx, routerAbi, swapExactInParams, type GuardContext } from "./guard.ts";
 
 const OWNER: Address = "0x1111111111111111111111111111111111111111";
 const WALLET: Address = "0x2222222222222222222222222222222222222222";
@@ -12,13 +12,14 @@ const USDC: Address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const NVDA: Address = "0xb20000000000000000000078ee7ce2fE4908108C";
 const OTHER: Address = "0x4444444444444444444444444444444444444444";
 const ROUTER: Address = "0x5555555555555555555555555555555555555555";
+const POOL: Address = "0x6666666666666666666666666666666666666666";
 const NOW = 1_800_000_000;
 
 const ctx: GuardContext = {
   owner: OWNER,
   agentWallet: WALLET,
   usdc: USDC,
-  tokens: [{ symbol: "NVDAc", address: NVDA, decimals: 8, priceUsdc: 200 }],
+  tokens: [{ symbol: "NVDAc", address: NVDA, decimals: 8, priceUsdc: 200, pool: POOL }],
   router: ROUTER,
   maxTradeUsdc: parseUnits("25", 6),
   maxSlippageBps: 100,
@@ -33,32 +34,37 @@ function approve(spender: Address, amount: bigint): Hex {
 }
 
 type SwapOverrides = Partial<{
+  pools: Address[];
   tokenIn: Address;
-  tokenOut: Address;
-  tickSpacing: number;
+  amountIn: bigint;
+  mode: number;
+  payerIsUser: boolean;
+  minAmountOut: bigint;
   recipient: Address;
   deadline: bigint;
-  amountIn: bigint;
-  amountOutMinimum: bigint;
+  commands: Hex;
+  extraInputs: Hex[];
 }>;
+
+function swapInput(overrides: SwapOverrides = {}): Hex {
+  return encodeAbiParameters(swapExactInParams, [
+    {
+      pools: overrides.pools ?? [POOL],
+      tokenIn: overrides.tokenIn ?? USDC,
+      amountIn: { mode: overrides.mode ?? 0, value: overrides.amountIn ?? parseUnits("10", 6) },
+      payerIsUser: overrides.payerIsUser ?? true,
+      minAmountOut: overrides.minAmountOut ?? 4_950_000n,
+      recipient: overrides.recipient ?? WALLET,
+    },
+  ]);
+}
+
 // Buying 10 USDC of NVDAc at 200 USDC gives 0.05 tokens, which is 5_000_000 base units.
 function swap(overrides: SwapOverrides = {}): Hex {
   return encodeFunctionData({
     abi: routerAbi,
-    functionName: "exactInputSingle",
-    args: [
-      {
-        tokenIn: USDC,
-        tokenOut: NVDA,
-        tickSpacing: 10,
-        recipient: WALLET,
-        deadline: BigInt(NOW + 300),
-        amountIn: parseUnits("10", 6),
-        amountOutMinimum: 4_950_000n,
-        sqrtPriceLimitX96: 0n,
-        ...overrides,
-      },
-    ],
+    functionName: "execute",
+    args: [overrides.commands ?? "0x00", [swapInput(overrides), ...(overrides.extraInputs ?? [])], overrides.deadline ?? BigInt(NOW + 300)],
   });
 }
 
@@ -112,16 +118,15 @@ test("allows a USDC to token swap inside the cap", () => {
 test("allows a token to USDC swap inside the cap", () => {
   const data = swap({
     tokenIn: NVDA,
-    tokenOut: USDC,
     amountIn: 5_000_000n, // 0.05 tokens, worth 10 USDC
-    amountOutMinimum: parseUnits("9.9", 6),
+    minAmountOut: parseUnits("9.9", 6),
   });
   assert.deepEqual(checkTx({ to: ROUTER, data }, ctx), { ok: true, kind: "swap" });
 });
 
 test("refuses a swap over the cap, on either side", () => {
   assert.equal(checkTx({ to: ROUTER, data: swap({ amountIn: parseUnits("25.01", 6) }) }, ctx).ok, false);
-  const sell = swap({ tokenIn: NVDA, tokenOut: USDC, amountIn: 12_600_000n, amountOutMinimum: 0n });
+  const sell = swap({ tokenIn: NVDA, amountIn: 12_600_000n, minAmountOut: 0n });
   assert.equal(checkTx({ to: ROUTER, data: sell }, ctx).ok, false);
 });
 
@@ -131,8 +136,8 @@ test("refuses a swap whose output goes anywhere but the agent wallet", () => {
 });
 
 test("refuses a swap with a zero or too-low minimum output", () => {
-  assert.equal(checkTx({ to: ROUTER, data: swap({ amountOutMinimum: 0n }) }, ctx).ok, false);
-  assert.equal(checkTx({ to: ROUTER, data: swap({ amountOutMinimum: 4_949_999n }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ minAmountOut: 0n }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ minAmountOut: 4_949_999n }) }, ctx).ok, false);
 });
 
 test("refuses a swap with a past or distant deadline", () => {
@@ -140,19 +145,38 @@ test("refuses a swap with a past or distant deadline", () => {
   assert.equal(checkTx({ to: ROUTER, data: swap({ deadline: BigInt(NOW + 601) }) }, ctx).ok, false);
 });
 
-test("refuses swaps that are not USDC against a watched token", () => {
-  assert.equal(checkTx({ to: ROUTER, data: swap({ tokenOut: USDC }) }, ctx).ok, false);
-  assert.equal(checkTx({ to: ROUTER, data: swap({ tokenIn: NVDA, tokenOut: NVDA }) }, ctx).ok, false);
-  assert.equal(checkTx({ to: ROUTER, data: swap({ tokenOut: OTHER }) }, ctx).ok, false);
+test("refuses a swap that spends something other than USDC or the pool's token", () => {
+  assert.equal(checkTx({ to: ROUTER, data: swap({ tokenIn: OTHER }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ tokenIn: WALLET }) }, ctx).ok, false);
 });
 
-test("refuses a swap in an unknown pool", () => {
-  assert.equal(checkTx({ to: ROUTER, data: swap({ tickSpacing: 100 }) }, ctx).ok, false);
+test("refuses a swap in any pool but a watched token's own USDC pool", () => {
+  assert.equal(checkTx({ to: ROUTER, data: swap({ pools: [OTHER] }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ pools: [] }) }, ctx).ok, false);
 });
 
-test("refuses a swap on a token with no price", () => {
+test("refuses a multi-hop route, even through the right pool first", () => {
+  assert.equal(checkTx({ to: ROUTER, data: swap({ pools: [POOL, OTHER] }) }, ctx).ok, false);
+});
+
+test("refuses a swap the router would pay for out of its own balance, or by a percentage", () => {
+  assert.equal(checkTx({ to: ROUTER, data: swap({ payerIsUser: false }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ mode: 1 }) }, ctx).ok, false);
+});
+
+test("refuses any command but a single exact-input swap", () => {
+  assert.equal(checkTx({ to: ROUTER, data: swap({ commands: "0x01" }) }, ctx).ok, false); // exact-output
+  assert.equal(checkTx({ to: ROUTER, data: swap({ commands: "0x05" }) }, ctx).ok, false); // transfer
+  assert.equal(checkTx({ to: ROUTER, data: swap({ commands: "0x0f00", extraInputs: [swapInput()] }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ commands: "0x0000", extraInputs: [swapInput()] }) }, ctx).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: swap({ commands: "0x80" }) }, ctx).ok, false); // allow-revert flag
+});
+
+test("refuses a swap on a token with no price or no known pool", () => {
   const unpriced = { ...ctx, tokens: [{ ...ctx.tokens[0], priceUsdc: null }] };
   assert.equal(checkTx({ to: ROUTER, data: swap() }, unpriced).ok, false);
+  const noPool = { ...ctx, tokens: [{ ...ctx.tokens[0], pool: null }] };
+  assert.equal(checkTx({ to: ROUTER, data: swap() }, noPool).ok, false);
 });
 
 test("refuses swaps when no router is configured", () => {
