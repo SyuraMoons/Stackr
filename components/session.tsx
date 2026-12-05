@@ -9,9 +9,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { BASE_USDC, baseChainRequest, isBaseChainId } from "@/lib/base";
+import { BASE_CHAIN_ID, BASE_USDC, baseChainRequest, isBaseChainId } from "@/lib/base";
 import { formatAmount, truncateAddress } from "@/lib/format";
-import { SESSION_COOKIE } from "@/lib/session";
 
 type Eip1193 = {
   request: (args: { method: string; params?: readonly unknown[] }) => Promise<unknown>;
@@ -61,26 +60,44 @@ function usdcLine(session: Session): { text: string; numeric: boolean } {
   return { text: `${session.usdc} USDC`, numeric: true };
 }
 
-function writeStoredAddress(address: string | null): void {
-  const secure = window.location.protocol === "https:" ? "; Secure" : "";
-  try {
-    if (address) sessionStorage.setItem(SESSION_COOKIE, address);
-    else sessionStorage.removeItem(SESSION_COOKIE);
-  } catch {
-    // Storage can throw in private mode. The cookie still carries the session.
+/** Asks the wallet to sign a one-time message. The server checks it and sets the login cookie. */
+async function signIn(provider: Eip1193, address: string): Promise<void> {
+  const { createSiweMessage } = await import("viem/siwe");
+  const nonceResponse = await fetch("/api/auth/nonce", { cache: "no-store" });
+  const nonceBody = (await nonceResponse.json().catch(() => null)) as { nonce?: string; error?: string } | null;
+  if (!nonceResponse.ok || !nonceBody?.nonce) {
+    throw new SignInError(nonceBody?.error ?? "Could not start sign-in.");
   }
-  if (address) {
-    document.cookie = `${SESSION_COOKIE}=${encodeURIComponent(address)}; Path=/; SameSite=Lax${secure}`;
-    return;
+
+  const message = createSiweMessage({
+    address: address as `0x${string}`,
+    chainId: BASE_CHAIN_ID,
+    domain: window.location.host,
+    nonce: nonceBody.nonce,
+    uri: window.location.origin,
+    version: "1",
+    statement: "Sign in to Stackr. This does not cost gas or move any funds.",
+  });
+  const signature = await provider.request({ method: "personal_sign", params: [message, address] });
+
+  const verify = await fetch("/api/auth/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, signature }),
+  });
+  if (!verify.ok) {
+    const body = (await verify.json().catch(() => null)) as { error?: string } | null;
+    throw new SignInError(body?.error ?? "Sign-in failed.");
   }
-  document.cookie = `${SESSION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
 }
 
-function readStoredAddress(): string | null {
+class SignInError extends Error {}
+
+async function signOut(): Promise<void> {
   try {
-    return sessionStorage.getItem(SESSION_COOKIE);
+    await fetch("/api/auth/logout", { method: "POST" });
   } catch {
-    return null;
+    // The cookie expires on its own. The UI still signs out.
   }
 }
 
@@ -236,26 +253,27 @@ export function SessionProvider({
 
   const openSession = useCallback(
     (nextAddress: string, chainOk: boolean) => {
-      writeStoredAddress(nextAddress);
       setSession(blankSession(nextAddress));
       applyBalance(nextAddress, chainOk);
     },
     [applyBalance],
   );
 
+  // The server cookie says who is signed in. The wallet only supplies the balance and signatures.
   useEffect(() => {
-    const expected = readStoredAddress() ?? initialAddress;
+    const expected = initialAddress;
     if (!expected) return;
     let cancelled = false;
+
+    const notConnected = (message: string) =>
+      setSession((current) =>
+        current && sameAddress(current.address, expected) ? { ...current, usdc: null, usdcError: message } : current,
+      );
 
     const verify = () => {
       const provider = ethereumProvider();
       if (!provider) {
-        setSession((current) =>
-          current && sameAddress(current.address, expected)
-            ? { ...current, usdc: null, usdcError: "No wallet found in this browser." }
-            : current,
-        );
+        notConnected("No wallet found in this browser.");
         return;
       }
       void provider
@@ -264,19 +282,15 @@ export function SessionProvider({
           if (cancelled) return;
           const match = accountList(value).find((account) => sameAddress(account, expected));
           if (!match) {
-            writeStoredAddress(null);
-            setSession(null);
+            notConnected("Connect this wallet to read its balance.");
             return;
           }
-          const nextAddress = await checksum(match);
           const chainId = await provider.request({ method: "eth_chainId" });
           if (cancelled) return;
-          openSession(nextAddress, isBaseChainId(chainId));
+          applyBalance(expected, isBaseChainId(chainId));
         })
         .catch(() => {
-          if (cancelled) return;
-          writeStoredAddress(null);
-          setSession(null);
+          if (!cancelled) notConnected("Could not reach the wallet.");
         });
     };
 
@@ -287,7 +301,7 @@ export function SessionProvider({
       generation.current += 1;
       window.removeEventListener("ethereum#initialized", verify);
     };
-  }, [initialAddress, openSession]);
+  }, [initialAddress, applyBalance]);
 
   useEffect(() => {
     if (!address) return;
@@ -297,24 +311,27 @@ export function SessionProvider({
     const onAccounts = (value: unknown) => {
       const accounts = accountList(value);
       if (accounts.length === 0) {
+        // The wallet locked or disconnected. The server session stays, but there is no balance to read.
         generation.current += 1;
-        writeStoredAddress(null);
-        setSession(null);
-        setNote(null);
+        setSession((current) =>
+          current ? { ...current, usdc: null, usdcError: "Connect this wallet to read its balance." } : current,
+        );
         return;
       }
-      void checksum(accounts[0])
-        .then(async (next) => {
-          if (sameAddress(next, address)) return;
-          const currentProvider = ethereumProvider();
-          if (!currentProvider) return;
-          const chainId = await currentProvider.request({ method: "eth_chainId" });
-          openSession(next, isBaseChainId(chainId));
-          setNote(null);
-        })
-        .catch(() => {
-          setNote("Could not read the wallet address.");
-        });
+      if (accounts.some((account) => sameAddress(account, address))) {
+        const currentProvider = ethereumProvider();
+        if (!currentProvider) return;
+        void currentProvider
+          .request({ method: "eth_chainId" })
+          .then((chainId) => applyBalance(address, isBaseChainId(chainId)))
+          .catch(() => setNote("Could not read the wallet."));
+        return;
+      }
+      // A different account never inherits this session. Signing in again needs a new signature.
+      generation.current += 1;
+      setSession(null);
+      setNote("The wallet switched accounts. Connect again to sign in.");
+      void signOut();
     };
 
     const onChain = (value: unknown) => {
@@ -327,7 +344,7 @@ export function SessionProvider({
       provider.removeListener?.("accountsChanged", onAccounts);
       provider.removeListener?.("chainChanged", onChain);
     };
-  }, [address, applyBalance, openSession]);
+  }, [address, applyBalance]);
 
   async function connect() {
     setNote(null);
@@ -345,9 +362,15 @@ export function SessionProvider({
       }
       const nextAddress = await checksum(accounts[0]);
       const chain = await ensureBase(provider);
-      openSession(nextAddress, chain === "ok");
+      if (chain !== "ok") {
+        setNote(chain === "rejected" ? "The wallet was not accepted." : "Switch this wallet to Base to sign in.");
+        return;
+      }
+      await signIn(provider, nextAddress);
+      openSession(nextAddress, true);
     } catch (error) {
       if (errorCode(error) === 4001) setNote("The wallet was not accepted.");
+      else if (error instanceof SignInError) setNote(error.message);
       else setNote("The wallet could not be opened.");
     } finally {
       setBusy(false);
@@ -380,9 +403,9 @@ export function SessionProvider({
 
   function disconnect() {
     generation.current += 1;
-    writeStoredAddress(null);
     setSession(null);
     setNote(null);
+    void signOut();
   }
 
   const balance = session ? usdcLine(session) : null;

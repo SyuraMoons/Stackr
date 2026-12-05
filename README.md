@@ -1,43 +1,51 @@
 # Stackr
 
-Stackr runs two agents on the same tokenized stocks. They share the price log and the public page. They keep separate books, and neither one votes on the other's order.
+Agents that earn a stock treasury.
 
-**Gap agent.** It compares Coinbase's published value with the pool price. It buys or sells the connected wallet's USDC only when the gap covers the cost. Otherwise it records a refusal. A language model may explain that row afterward. The explanation does not change the order. The wallet cannot create or redeem tokens, so it cannot pin the token to the share.
+A visitor connects a Base wallet and signs in. Stackr gives that visitor their own agent wallets, one per agent. The visitor funds an agent with USDC. The agent researches, trades, and keeps what it earns as tokenized stocks on Base. Each visitor's agents are separate: their own wallet, their own treasury, their own record. Nothing is pooled.
 
-**Research agent.** A second book, on paper, asks whether the company is worth holding. It scores filings, daily prices, and primary-source events, then proposes buy, sell, or wait. Paying more than 2% above the published value blocks a new buy. That block is an execution check. It is not the gap trade. The model proposes. A failed gate still refuses. The rules are in [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
+Two agents, two ways to earn the treasury. Both trade for real, from the visitor's agent wallet, inside a size cap.
 
-The page shows both books, every decision, and each result against buying once and holding.
+**Gap agent. Earns from the price gap.** It compares Coinbase's published value for a stock token with the Base pool price. When the pool is cheaper than the published value by more than the round-trip cost, it buys. When the pool is richer by more than the cost, it sells what it holds. Otherwise it refuses and records why. A printed gap is not a profit, so most ticks may be refusals. That refusal is the honest result, and it is shown.
 
-A visitor connects a Base wallet. That address is their session. The design: Run tries both agents on the USDC in that wallet. The gap agent buys, sells, or refuses against it. The research agent records a paper buy, sell, or wait on the same prices, on that session. Another wallet is another session. Stackr does not take custody of the funds. Today connecting works and the page reads that wallet's USDC, but Run does not write a decision yet. See Status. How the two prices come apart is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+**Research agent. Earns by picking and timing companies.** It scores the company behind the token from SEC filings, daily prices, and primary-source events, then buys, sells, or waits. The scores and gates are code. A language model may classify a filing event and write the thesis. It does not change a number or skip a gate. It will not pay more than 2% above the published value. The rules are in [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
 
-## What the page shows
+The page shows, for each of the visitor's agents: USDC in, stocks held (as shares), every decision with its reason, every transaction hash, and the result against buying the same stocks once with the same USDC and holding.
 
-- The connected wallet's USDC, and two books for that address only. The gap book's share count, once positions are tracked (planned), will use the B20 multiplier. One token is not permanently one share. The research book's holdings are paper.
-- For each watched stock: Coinbase's published value, the Base pool price, and the gap.
-- Both decisions, recorded before any swap: the gap agent's trade or refusal, and the research agent's paper action.
-- Each book's result against buying that stock once and holding it.
+How the two prices come apart is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+
+## The visitor's flow
+
+1. Connect a Base wallet and sign in (sign a message, so the session is proven, not just an address in a cookie).
+2. Confirm you are not a US person. Tokenized stocks on Base are not offered to US users.
+3. Pick an agent. Stackr creates that agent's wallet for you, once.
+4. Send USDC to it. That is the agent's starting treasury.
+5. The agent runs on its timer, or when you press Run. Each decision is written before any swap.
+6. Withdraw at any time. A withdrawal goes only to the wallet that signed in.
+
+## Money and keys
+
+- One agent wallet per visitor per agent. A visitor's USDC is never mixed with another visitor's, or with the other agent's.
+- The agent wallets are Coinbase Developer Platform server wallets. Stackr's server signs their trades, so Stackr's CDP keys control them. That is custody, and the page says so. Code limits what the server will sign: swaps between USDC and the watched stock tokens, inside `MAX_TRADE_USD`, and withdrawals to the owner's address only.
+- A non-custodial version, where the agent spends from the visitor's own Base Account under a spend limit, is the upgrade path. It is not in the first build.
 
 ## What it does not do
 
-- No token launch, no x402 fee, no login, and no custody of a visitor's funds.
-- No Sepolia session, and no swap from a US wallet. The intent is to refuse a US session before any swap. No location check exists in the code yet, and no swap is sent at all yet.
-- No signal marketplace, copied wallets, or resale of a paid data subscription.
-- The research agent does not move the session wallet. A paper fill is never shown as a Base transaction.
-- The price gap itself is already published for free by [Mo](https://www.mo.xyz/arbitrage) and [Stockify](https://www.stockify.finance/stocks). Those pages do not trade and do not keep a score. A printed gap is not a profit.
+- No token launch, no x402 fee, no pooled fund, no deposits from US users.
+- No withdrawal to any address except the one that owns the agent.
+- No model in the trade decision. The model writes notes and classifies events. The rules decide.
+- No invented trades. A refusal stays a refusal. If an agent loses to buy-and-hold, the page says so.
+- Neither agent can mint or redeem the token, so neither keeps the token aligned with the share. Authorized firms do that.
 
 ## Status
 
-Built: the published value (Coinbase token list) and the Aerodrome pool price are both read. The worker logs a buy, sell, or refuse row per watched stock every tick. Those worker rows are signals from the shared timer. They are not fills and not any wallet's book. Wallet connect works and shows that wallet's USDC.
+Built: the published value (Coinbase token list) and the Aerodrome pool price are read. A shared worker logs a gap-agent buy, sell, or refuse signal per watched stock every tick. Wallet connect works and shows that wallet's USDC.
 
-Not built: Run does not write a decision for the connected wallet (the table has no address column yet), no swap is sent, there is no location check, and the research agent is specified only. If the gap never clears fees and slippage, the gap agent's honest result is that refusal log. Trades are not invented to fill a demo. The research agent may still record a paper decision on the same prices.
-
-Hackathon notes live in [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). The order of work is [BUILD_PLAN.md](BUILD_PLAN.md). The public page follows [FRONTEND.md](FRONTEND.md).
-
-Setup uses the public Tokenized Stocks API. The RPC defaults to the public `https://mainnet.base.org`; a Coinbase Developer Platform node can replace it via `BASE_RPC_URL`. A Builder Code is attached only when a session swap is sent. A US session is refused before that swap.
+Not built: sign-in, the US check, agent wallets, deposits, swaps, withdrawals, per-visitor books, and the research agent. The order of work is [BUILD_PLAN.md](BUILD_PLAN.md). Hackathon notes are in [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). The page follows [FRONTEND.md](FRONTEND.md).
 
 ## Run
 
-One Next.js app. The page and the timer share `lib/` and `data/stackr.sqlite`. Needs Node 22.5 or later (`node:sqlite`). The worker loads `.env.local` the same way Next does.
+One Next.js app. The page and the worker share `lib/` and `data/stackr.sqlite`. Needs Node 22.5 or later (`node:sqlite`). The worker loads `.env.local` the same way Next does.
 
 ```bash
 npm install
@@ -46,4 +54,6 @@ npm test
 npm run dev
 ```
 
-`npm run dev` starts the page and the worker. The worker ticks every `TICK_MS` (default 5 minutes) and refuses a row whenever a price is missing, stale, or the pool is too thin. `npm run tick` runs one pass and exits.
+`npm run dev` starts the page and the worker on your machine. The worker ticks every `TICK_MS` (default 5 minutes). `npm run tick` runs one pass and exits.
+
+Keys today: none. The price reads use public endpoints. Agent wallets will need CDP keys (`CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `CDP_WALLET_SECRET`), and the research agent's notes will need `ANTHROPIC_API_KEY`. Keys go in `.env.local`, never in git.

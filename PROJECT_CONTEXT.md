@@ -4,82 +4,90 @@ Base Stocks Maxxing Season, track **Agentic Stock Finance**.
 
 ## One-liner
 
-Stackr runs two agents on the same B20 stocks. Each visitor connects a Base wallet, and that address is their session. The balance is the USDC in that wallet. Run spends that session only. The gap agent trades it only when Coinbase's published value and the Base pool price differ by more than the cost. The research agent keeps a paper book on that same session: it scores the company and proposes buy, sell, or wait, and it will not pay a premium the execution check rejects. Another wallet is another balance and another book. Neither agent can mint or redeem, so neither can pin the token to the share. The mechanism is [HOW_IT_WORKS.md](HOW_IT_WORKS.md). The research rules are [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
+Agents that earn a stock treasury. Each visitor signs in with a Base wallet and gets their own agent wallets. They fund an agent with USDC, and the agent trades for real to build a treasury of tokenized stocks on Base. Two agents, two ways to earn: the gap agent trades the difference between Coinbase's published value and the Base pool price; the research agent buys companies that pass its scores and gates. Every decision is written before the swap, and every treasury is scored against buying once and holding.
 
 ## Hackathon
 
 - Event: [Stocks Maxxing Season](https://www.base.org/stocksmaxxing). Build window Nov 5–Dec 12, 2026. Submit by **Dec 12, 2026, 23:59 UTC**.
-- Track: Agentic Stock Finance, $20,000 Base prize pool. The line we are entering is **research-to-portfolio**: research changes a portfolio, and the change can be checked.
+- Track: Agentic Stock Finance, $20,000 Base prize pool. Theme: agents that earn a stock treasury in novel ways. Our line is **research-to-portfolio**: research changes a real portfolio, and the change can be checked onchain.
 - Submission: a public X post with a video demo tagging @buildonbase, plus the quest form. A video alone is not the whole submission.
-- Eligibility: original work on Base. Projects that enable trading for US users are ineligible. A US session is refused before any swap. The gap trade spends the connected wallet's USDC, capped, and only after the rule passes. The research agent never sends that transaction.
+- Eligibility: original work on Base. Projects that enable trading for US users are ineligible. A US visitor is refused before an agent wallet is created, so no deposit and no swap happen for them.
 - The public quest page we read does not print a 50/25/25 judging split. The [official rules](https://www.base.org/stocksmaxxing/rules) say submissions are scored on the criteria on the quest page, weighted equally unless that page sets different weights.
 
-Bankr is a possible execution pipe when the gap rule says to swap, and Bankr is a partner on this track ($1,000). We are not launching a token, so BaseStonk is out.
+Bankr is a partner on this track ($1,000) and a possible swap pipe. We are not launching a token, so BaseStonk is out.
 
-## Two agents
+## Two agents, per visitor
 
-Same watched list, same published value, same pool price, same size cap (`MAX_TRADE_USD`, default 25 USDC). Two books per session. Two decision rows per tick. Neither row is an input to the other agent's order. Every row is keyed by the wallet address that pressed Run.
+Each visitor has up to two agent wallets: one for the gap agent, one for the research agent. They fund each one separately. Same watched list, same published value, same pool price, same per-trade cap (`MAX_TRADE_USD`, default 25 USDC). Separate treasuries. Neither agent reads the other's orders or moves the other's funds.
 
-1. **Gap agent. The session wallet.** On Run, read Coinbase's published value and the Base pool price. Record time, ticker, both prices, the gap, and the decision **before** any swap. Trade that wallet's USDC only if the gap is larger than fees plus slippage, the feed is fresh, the size is inside the cap, and the session is not in the US. Otherwise refuse. A model may write a note under the row after the rule has run. If they disagree, the rule wins. This is the check a mint-and-redeem desk runs, cut down to a pool swap. The funds stay in the visitor's wallet. Stackr does not hold them.
-2. **Research agent. Paper book.** Score the underlying company, then propose buy, sell, or wait. The model may propose. It cannot change a score, skip a mandatory gate, or send a transaction. A new buy also has to pass an execution check: do not pay more than 2% above the published value. A wide discount does not force a buy, and it does not block one. The company gates do that. Paper fills stay labeled as paper.
+1. **Gap agent. Earns from the gap.** Read Coinbase's published value and the Base pool price. Record time, ticker, both prices, the gap, and the decision **before** any swap. Buy when the pool is cheaper than the published value by more than fees plus slippage. Sell held tokens when the pool is richer by more than that. The feed must be fresh and the size inside the cap. Otherwise refuse. A model may write a note under the row after the rule has run. If they disagree, the rule wins. This is the check a mint-and-redeem desk runs, cut down to a pool swap.
+2. **Research agent. Earns by choosing companies.** Score the underlying company, then buy, sell, or wait. The model may classify events and write the thesis. It cannot change a score, skip a mandatory gate, or raise the cap. A new buy also has to pass an execution check: do not pay more than 2% above the published value. Rules in [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
 
-The default cost gap is 1% (`MIN_GAP_BPS` 100) as a floor. The worker raises it to the pool's measured round-trip cost when that is higher, and refuses when the round trip cannot be measured. Inside that band the gap agent refuses and the research agent may still buy a company that passes its gates. Past a 2% premium the gap agent sells and the research agent will not open a buy. The worked cases are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+The default cost gap is 1% (`MIN_GAP_BPS` 100) as a floor. The worker raises it to the pool's measured round-trip cost when that is higher, and refuses when the round trip cannot be measured. Worked cases are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
-Watched names start small: liquid tickers that have a NAV feed and a real pool, NVDAc, TSLAc, and AAPLc. The list is fixed before looking at results. The research agent ships NVDAc first, then the other two.
+Watched names start small: NVDAc, TSLAc, and AAPLc. The list is fixed before looking at results. The research agent ships NVDAc first.
+
+## The treasury
+
+- Unit of success: shares of stock held, plus USDC left, valued at the published value. Compared with putting the same USDC into the same stocks on day one and holding.
+- Deposits and withdrawals are recorded, so the result is not inflated by new money.
+- Holding is allowed to win. The page says so when it does.
+- A visitor can withdraw at any time, only to the wallet that signed in.
+
+## Custody, said plainly
+
+The first build uses Coinbase Developer Platform server wallets, one per visitor per agent. Stackr's server holds the keys that sign for them. That is custody, so:
+
+- The server signs only three kinds of transaction: a swap between USDC and a watched stock token inside the cap, a withdrawal to the owner's address, and nothing else. This is enforced in code before signing, not in a prompt.
+- Each visitor's funds sit in their own wallet. There is no pooled fund and no shared balance.
+- The page tells the visitor this before they deposit.
+- Upgrade path, after the hackathon: the agent spends from the visitor's own Base Account under a spend limit, so Stackr never holds the keys.
 
 ## Why this and not the nearby products
 
 | Already live | What it does | What it does not do |
 |---|---|---|
-| [Mo](https://www.mo.xyz/arbitrage) | Premium or discount of the onchain price versus the US reference. Says the figure is before costs and is not a profit. | Does not trade, refuse, or score against holding. |
+| [Mo](https://www.mo.xyz/arbitrage) | Premium or discount of the onchain price versus the US reference, before costs. | Does not trade or keep a score against holding. |
 | [Stockify](https://www.stockify.finance/stocks) | Table of onchain price, Nasdaq price, and premium. | Same. A display, not a track record. |
-| [Bankr](https://bankr.bot) | Trades tokenized stocks from chat, X, or Telegram, after a location check. | Fills the prompt. It does not require a precommitted gap or a company-score gate. |
-| [Glider + Bitwise](https://blog.glider.fi/introducing-automated-token-portfolios-atps-by-bitwise-powered-by-coinbase-and-glider/) | Rebalances a user's wallet to a published model. | Not these two books. Not this wallet's score. |
-| [Occupy](https://occupy.virtuals.io/) | Token trading fees buy a shared stock treasury. | Buys because a token traded, not because a rule on this list fired. |
-| [Maat](https://github.com/duongnq2798/maat) | Own treasury, public allow-or-refuse on Base. | One model proposal. Stackr also keeps the gap rule on its own book and shows both decisions. |
-
-The page is worth building as the two books' record. Rebuilding Mo's table is not a product.
+| [Bankr](https://bankr.bot) | Trades tokenized stocks from chat after a location check. | Fills the prompt. No precommitted rule, no company-score gate, no treasury record. |
+| [Glider + Bitwise](https://blog.glider.fi/introducing-automated-token-portfolios-atps-by-bitwise-powered-by-coinbase-and-glider/) | Rebalances a user's wallet to a published model. | Follows a model portfolio. Does not research or trade a gap. |
+| [Occupy](https://occupy.virtuals.io/) | Token trading fees buy a shared stock treasury. | One shared treasury funded by a token. Stackr: each visitor's own treasury, earned by trading rules. |
+| [Maat](https://github.com/duongnq2798/maat) | Own treasury, public allow-or-refuse on Base. | One agent, one model proposal. Stackr: two strategies side by side, per visitor, scored against holding. |
 
 ## Explicitly out
 
-- Token launch, creator-fee treasury, x402 shop, login, taking custody of a visitor's funds, a Sepolia session, a swap from a US wallet.
-- A visitor-deployed agent, a signal marketplace, whale copying, child agents per ticker, WhatsApp or Telegram as the product. Connecting a wallet starts a session on the two agents that already exist. It does not deploy a new one.
-- Reselling a paid data subscription (TradingView or anything similar). A personal login is not a right to resell the feed. The research agent uses SEC EDGAR and a free daily price source. A licensed news feed is out.
-- One shared order that averages the two agents. They may disagree. Both rows stay.
-- The research agent sending a mainnet swap, raising the cap, or writing the gap agent's row.
-- Pretending either agent can mint or redeem shares, or that a model is what keeps the token aligned with the stock. Base does not run that process. Authorized firms do, with software, for profit.
-- Inventing a gap-agent fill when the log says refuse. A research-agent paper fill has to be labeled as paper.
+- Token launch, creator-fee treasury, x402 shop, a pooled fund, a Sepolia session, any session for a US person.
+- Withdrawals to any address but the owner's. A model choosing the trade. A model raising the cap.
+- A signal marketplace, whale copying, child agents per ticker, WhatsApp or Telegram as the product.
+- Reselling a paid data subscription. The research agent uses SEC EDGAR and one free daily price source.
+- Pretending either agent can mint or redeem shares, or that it keeps the token aligned with the stock.
+- Inventing a fill when the log says refuse.
 
 ## Rails
 
-Checked against the Base docs on 4 Dec 2026. The pages are [Tokenized Stocks API](https://docs.base.org/sdks/tokenized-stocks/overview), [List Tokenized Stocks](https://docs.base.org/build-on-base/integrate-defi/list-tokenized-stocks), [Assign User Attributes](https://docs.base.org/build-on-base/assign-user-attributes), and [Builder Stack](https://docs.base.org/get-started/builder-stack).
+Checked against the Base docs on 4 Dec 2026: [Tokenized Stocks API](https://docs.base.org/sdks/tokenized-stocks/overview), [List Tokenized Stocks](https://docs.base.org/build-on-base/integrate-defi/list-tokenized-stocks), [Assign User Attributes](https://docs.base.org/build-on-base/assign-user-attributes), [Builder Stack](https://docs.base.org/get-started/builder-stack).
 
-- B20 tokenized stocks: ERC-20, addresses start with `0xb2000000`, 8 decimals. Identify a token by `contract_address` from the list. Name and symbol can change onchain. Dividends and splits change `uiMultiplier()`. Use `balanceOfUI` when a balance is shown as shares. One token is not permanently one share.
-- `nav_price` is already the token reference: the share price times the current multiplier. Compare it with the pool price per token. Apply the multiplier again only on a balance, via `balanceOfUI`. Applying it to the price and the balance counts the same split or dividend twice.
-- Token list: https://api.coinbase.com/v1/tokenized-stocks — public, read-only, no key. Page until `next_page_token` is absent. A missing `nav_price` is not a price. The API does not return a wallet's positions or profit. Both books' scores against holding come from this app's log.
-- NAV feeds: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds — Chainlink proxies, 8 decimals, total-return values. The feed moves on a 0.5% change or at least every 24 hours. Nights, weekends, holidays, and corporate actions freeze it on the last value. The gap agent refuses any trade, buy or sell, and the research agent refuses a new buy, when `nav_price_updated_at` is stale. The registry those feeds read is `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD`.
-- The pool price is a different market (Aerodrome is the main venue). The oracle does not read the pool. A thin pool can print a gap a real order cannot capture. The gap agent ignores pools too thin to fill `MAX_TRADE_USD`.
-- Secondary transfers are permissionless. Mint and redeem stay with authorized participants. A policy can still block an address. Before a gap-agent swap, refuse when `paused_features` is set or `isAuthorized` is false for that wallet.
-- These tokens are for people outside the United States. A US session is refused before any swap. The connected wallet can swap only after the gap rule passes.
-- Execution, if the gap rule passes: a capped swap of that wallet's USDC. The visitor accepts it in the wallet. Bankr is allowed as the pipe. The rule rejects the order before it is sent. A sentence in a prompt is not a limit. That swap carries a [Builder Code](https://docs.base.org/specifications/builder-codes/for-agent-developers): register with `POST https://api.base.dev/v1/agents/builder-codes` and append the ERC-8021 suffix. The code attributes the transaction. It does not check identity. A refusal does not need it. Base Verify stays out. The session is the wallet address.
-- Builder Stack is a credit list, not a dependency. Claim the Coinbase Developer Platform signup credits for the RPC and the gap-agent wallet. Leave Birdeye, CoinGecko, Dune, and other paid price offers off the log.
-- Base B20 trading through Bankr requires location verification and is unavailable in the US, the UK, and sanctioned regions. Quotes are not the same as permission to trade.
+- B20 tokenized stocks: ERC-20, addresses start with `0xb2000000`, 8 decimals. Identify a token by `contract_address` from the list. Dividends and splits change `uiMultiplier()`. Use `balanceOfUI` when a balance is shown as shares. One token is not permanently one share.
+- `nav_price` is already the token reference: the share price times the current multiplier. Compare it with the pool price per token. Apply the multiplier again only on a balance.
+- Token list: https://api.coinbase.com/v1/tokenized-stocks — public, no key. Page until `next_page_token` is absent. A missing `nav_price` is not a price.
+- NAV feeds: https://api.coinbase.com/v1/tokenized-stocks/nav-feeds — Chainlink proxies, 8 decimals. The feed moves on a 0.5% change or at least every 24 hours, and freezes on nights, weekends, holidays, and corporate actions. Both agents refuse a new trade when `nav_price_updated_at` is stale.
+- The pool price is a different market (Aerodrome is the main venue). A thin pool can print a gap a real order cannot capture. Ignore pools too thin to fill `MAX_TRADE_USD`.
+- A policy can block an address. Before a swap, refuse when `paused_features` is set or `isAuthorized` is false for the agent wallet.
+- These tokens are for people outside the United States. A US visitor gets no agent wallet. Bankr also blocks the US, the UK, and sanctioned regions.
+- Every swap carries a [Builder Code](https://docs.base.org/specifications/builder-codes/for-agent-developers): register with `POST https://api.base.dev/v1/agents/builder-codes` and append the ERC-8021 suffix.
 
 ## Stack
 
-- Next.js page for the public record. One app. The worker and the page share `lib/` and one SQLite file.
-- Coinbase Developer Platform for the Base RPC. Key in env only, never committed. Signup credits from Builder Stack can cover that; the default today is the public Base RPC. The trading balance is the connected wallet, not a server wallet. No second data vendor.
-- viem for reads.
-- Research scores are deterministic TypeScript. The model may classify a filing event and write the thesis. It does not write the numbers.
-- No second RPC vendor, no login account, no paid data API, no second service for the first research book. The session is a connected Base wallet.
-
-## Build order
-
-1. Log published value versus pool price for the fixed list every tick (default 5 minutes), including fees. Count gaps that could survive a round trip.
-2. If none do, the gap agent ships the refusal log. Do not invent trades for that book. The research agent still records paper decisions on those same prices.
-3. If some do, a connected wallet can take the swap, inside the cap, after the row is written and the visitor accepts. A US session records a refusal instead.
-4. Session page with both books, demo video, X post, quest form.
+- One Next.js app. The page and the worker share `lib/` and one SQLite file.
+- Coinbase Developer Platform: server wallets for the agent wallets, and optionally the RPC. Keys in `.env.local` only.
+- viem for reads and for building the swap.
+- Sign-in with the connected wallet (signed message). The session cookie holds a verified address, not a claimed one.
+- Research scores are deterministic TypeScript. A Claude model classifies filing events and writes the thesis (`ANTHROPIC_API_KEY`).
+- No paid data API, no second service.
 
 ## Risk
 
-The gap may never clear costs. Mo already warns that a printed gap is not a profit. A demo that forces gap trades is a fake track record. The other failure is scope: folding the research proposal into the session swap, adding a login, custodying funds, or adding a paid feed to make the project look bigger.
+- **Time.** Sign-in, agent wallets, swaps, withdrawals, and the research agent are all unbuilt, with 7 days left. Build order in [BUILD_PLAN.md](BUILD_PLAN.md) puts one real round trip first.
+- **The gap may never clear costs.** Then the gap agent's honest treasury is its starting USDC and a refusal log. Do not force trades.
+- **Custody.** A bug in the signing guard loses a visitor's money. Keep the cap small, keep the guard simple and tested, and say on the page that this is a hackathon build.
+- **Losing to holding.** Either agent may underperform buy-and-hold. Show it.

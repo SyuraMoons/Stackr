@@ -36,7 +36,7 @@ That leftover position is why a printed gap is not a profit. The gap also has to
 
 ## What the gap agent automates
 
-The gap agent automates the check and the pool trade when a visitor presses Run. The USDC is the USDC in the connected Base wallet. The price timer may keep logging. It is not the session.
+The gap agent automates the check and the pool trade, on every tick or when the visitor presses Run. The USDC is the USDC the visitor sent to their own gap-agent wallet. It earns only when the gap really covers the cost, so the treasury it builds may be small, and its log may be mostly refusals.
 
 - Read the published value and the pool price.
 - Write them down before any swap.
@@ -48,13 +48,13 @@ A language model may write a short note under that record so a person can read i
 
 ## What the research agent automates
 
-The research agent has a different job. It asks whether the company is worth a paper position, using the rules in [RESEARCH_AGENT.md](RESEARCH_AGENT.md). The published value and the pool price still matter, as an execution check on that proposal:
+The research agent has a different job. It asks whether the company is worth holding, using the rules in [RESEARCH_AGENT.md](RESEARCH_AGENT.md). The published value and the pool price still matter, as an execution check on that proposal:
 
 - A new buy may go through when the pool is at or below the published value, or up to 2% above it, and the company gates pass.
 - A new buy stops when the pool is more than 2% above the published value. The company score does not override that.
 - A discount wider than 2% does not force a buy and does not block one. The company gates decide. The gap agent is the one that treats a wide discount as the trade.
 
-The research book is paper, stored on the same session. Its fill is not a Base transaction and it does not move that wallet.
+The research agent trades for real, from its own agent wallet, separate from the gap agent's wallet. Each visitor funds each agent separately.
 
 ## Same prices, two orders
 
