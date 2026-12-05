@@ -7,17 +7,19 @@
     "build": "next build",
     "start": "next start",
     "tick": "tsx worker/tick.ts",
-    "test": "tsx --test lib/rule.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/session.test.ts",
+    "test": "tsx --test lib/rule.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/session.test.ts lib/guard.test.ts lib/eligibility.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@coinbase/cdp-sdk": "^1.64.0",
+    "geoip-lite": "^1.4.10",
     "next": "^15.5.6",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "viem": "^2.38.3"
   },
   "devDependencies": {
+    "@types/geoip-lite": "^1.4.4",
     "@types/node": "^22.19.0",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
