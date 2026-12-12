@@ -205,11 +205,28 @@ test("refuses ETH attached to a contract call", () => {
 });
 
 test("accepts the Builder Code suffix on a swap, and only that exact suffix", () => {
-  const suffix = `0x62635f74657374${"8021".repeat(8)}` as Hex;
+  const suffix = "0x62635f66316e387874646f0b0080218021802180218021802180218021" as Hex;
   const withSuffix = { ...ctx, dataSuffix: suffix };
   assert.equal(checkTx({ to: ROUTER, data: `${swap()}${suffix.slice(2)}` as Hex }, withSuffix).ok, true);
   assert.equal(checkTx({ to: ROUTER, data: `${swap()}${"ab".repeat(23)}` as Hex }, withSuffix).ok, false);
+  // A partial suffix, and one with a different code, are refused.
+  assert.equal(checkTx({ to: ROUTER, data: `${swap()}${suffix.slice(4)}` as Hex }, withSuffix).ok, false);
+  assert.equal(checkTx({ to: ROUTER, data: `${swap()}${suffix.slice(2).replace("62635f66", "62635f67")}` as Hex }, withSuffix).ok, false);
   assert.equal(checkTx({ to: ROUTER, data: `${swap()}${suffix.slice(2)}` as Hex }, ctx).ok, false);
+});
+
+test("accepts the Builder Code suffix on an approve to the router, and refuses anything else after it", () => {
+  const suffix = "0x62635f66316e387874646f0b0080218021802180218021802180218021" as Hex;
+  const withSuffix = { ...ctx, dataSuffix: suffix };
+  const approve = (amount: bigint) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [ROUTER, amount] });
+  assert.equal(checkTx({ to: USDC, data: `${approve(1n)}${suffix.slice(2)}` as Hex }, withSuffix).ok, true);
+  assert.equal(checkTx({ to: USDC, data: `${approve(1n)}${suffix.slice(4)}` as Hex }, withSuffix).ok, false);
+  assert.equal(checkTx({ to: USDC, data: `${approve(1n)}${"ab".repeat(23)}` as Hex }, withSuffix).ok, false);
+  assert.equal(checkTx({ to: USDC, data: `${approve(1n)}${suffix.slice(2)}` as Hex }, ctx).ok, false);
+  // The spender and cap checks still run on what is left after the suffix.
+  const other = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [OWNER, 1n] });
+  assert.equal(checkTx({ to: USDC, data: `${other}${suffix.slice(2)}` as Hex }, withSuffix).ok, false);
+  assert.equal(checkTx({ to: USDC, data: `${approve(10n ** 15n)}${suffix.slice(2)}` as Hex }, withSuffix).ok, false);
 });
 
 test("owner matching ignores address case but nothing else", () => {
