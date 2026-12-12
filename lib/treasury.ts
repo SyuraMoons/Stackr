@@ -181,6 +181,8 @@ export type TreasuryWire = {
   positions: Position[];
   /** Each watched stock token's contract, so a withdrawal can name it and offer to add it to a wallet. */
   tokens: { symbol: string; address: string }[];
+  /** Most USDC one swap may move (the guard's cap), so the withdraw panel can say how many swaps a sale takes. */
+  maxTradeUsd: number;
 };
 
 /** The treasury as the page needs it: strings for amounts, so bigint never reaches JSON. */
@@ -196,6 +198,7 @@ export function treasuryWire(args: {
   depositNote: string | null;
   positions: Position[];
   tokens: { symbol: string; address: string }[];
+  maxTradeUsd: number;
 }): TreasuryWire {
   const { treasury } = args;
   const asset = (token: string | null) => (token === null ? "USDC" : token === "eth" ? "ETH" : (args.symbolByToken[token] ?? "token"));
@@ -242,5 +245,6 @@ export function treasuryWire(args: {
     depositNote: args.depositNote,
     positions: args.positions,
     tokens: args.tokens,
+    maxTradeUsd: args.maxTradeUsd,
   };
 }

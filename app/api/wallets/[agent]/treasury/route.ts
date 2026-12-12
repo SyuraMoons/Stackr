@@ -92,6 +92,7 @@ export async function GET(request: Request, { params }: Params) {
       depositNote,
       positions,
       tokens: context.network.tokens.map((token) => ({ symbol: token.symbol, address: token.address })),
+      maxTradeUsd: config.maxTradeUsd,
     }),
     decisions: decisionsForWallet(path, wallet.address, 100),
     reports: Object.fromEntries(reports.map(({ report }) => [String(report.decisionId), report])),
