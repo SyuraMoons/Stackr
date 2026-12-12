@@ -14,7 +14,7 @@ Agents that earn a stock treasury. Each visitor signs in with a Base wallet and 
 - Eligibility: original work on Base. Projects that enable trading for US users are ineligible. A US visitor is refused before an agent wallet is created, so no deposit and no swap happen for them.
 - The public quest page we read does not print a 50/25/25 judging split. The [official rules](https://www.base.org/stocksmaxxing/rules) say submissions are scored on the criteria on the quest page, weighted equally unless that page sets different weights.
 
-Bankr is a partner on this track ($1,000) and a possible swap pipe. We are not launching a token, so BaseStonk is out.
+Bankr is a partner on this track ($1,000). Its LLM Gateway serves the research agent's model calls; swaps do not go through Bankr. We are not launching a token, so BaseStonk is out.
 
 ## Two agents, per visitor
 
@@ -82,7 +82,7 @@ Checked against the Base docs on 4 Dec 2026: [Tokenized Stocks API](https://docs
 - Coinbase Developer Platform: server wallets for the agent wallets, and optionally the RPC. Keys in `.env.local` only.
 - viem for reads and for building the swap.
 - Sign-in with the connected wallet (signed message). The session cookie holds a verified address, not a claimed one.
-- Research scores are deterministic TypeScript. A model through OpenRouter (`OPENROUTER_API_KEY`, slug in `OPENROUTER_MODEL`, default `anthropic/claude-haiku-5.5`) classifies 8-K events and writes a note under a decision. It never sets a score or a gate.
+- Research scores are deterministic TypeScript. A model through the Bankr LLM Gateway (`BANKR_API_KEY`, default `claude-haiku-5.5`), falling back to OpenRouter (`OPENROUTER_API_KEY`, slug in `OPENROUTER_MODEL`, default `anthropic/claude-haiku-5.5`), capped per wallet and per day, classifies 8-K events and writes a note under a decision. It never sets a score or a gate.
 - Research data: SEC EDGAR company facts and filings (`SEC_USER_AGENT`), and Tiingo end-of-day candles of the underlying stock (`TIINGO_API_KEY`).
 - No paid data API, no second service.
 

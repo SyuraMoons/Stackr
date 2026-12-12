@@ -16,6 +16,9 @@ import {
   insertLedgerEntry,
   latestPerSymbol,
   ledgerForWallet,
+  llmCallsToday,
+  stampManualRun,
+  takeLlmCall,
   walletsForOwner,
 } from "./db.ts";
 import type { DecisionRow } from "./types";
@@ -291,4 +294,34 @@ test("setWalletPaused logs a pause or resume only when the state changes", async
     { kind: "pause", at: "2026-12-12T10:01:00.000Z" },
     { kind: "resume", at: "2026-12-12T10:03:00.000Z" },
   ]);
+});
+
+test("model calls stop at the wallet's daily allowance and at the ceiling for all wallets, and reset each UTC day", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "stackr-")), "test.sqlite");
+  const day1 = Date.parse("2026-12-12T10:00:00Z");
+  const limits = (id: number) => [
+    { scope: `wallet:${id}`, limit: 2 },
+    { scope: "all", limit: 3 },
+  ];
+  assert.equal(takeLlmCall(path, limits(1), day1), true);
+  assert.equal(takeLlmCall(path, limits(1), day1), true);
+  // Wallet 1 is at its allowance; a refused call counts nowhere.
+  assert.equal(takeLlmCall(path, limits(1), day1), false);
+  assert.equal(llmCallsToday(path, "all", day1), 2);
+  // Wallet 2 has its own allowance but meets the shared ceiling.
+  assert.equal(takeLlmCall(path, limits(2), day1), true);
+  assert.equal(takeLlmCall(path, limits(2), day1), false);
+  assert.equal(llmCallsToday(path, "wallet:2", day1), 1);
+  // A new UTC day starts every counter at zero.
+  assert.equal(takeLlmCall(path, limits(1), day1 + 86_400_000), true);
+});
+
+test("a wallet may be run by hand once per cooldown", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "stackr-")), "test.sqlite");
+  const t = 1_000_000;
+  assert.equal(stampManualRun(path, 1, 60_000, t), 0);
+  assert.equal(stampManualRun(path, 1, 60_000, t + 15_000), 45_000);
+  // Another wallet is not held up.
+  assert.equal(stampManualRun(path, 2, 60_000, t + 15_000), 0);
+  assert.equal(stampManualRun(path, 1, 60_000, t + 60_000), 0);
 });

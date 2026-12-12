@@ -16,10 +16,19 @@ export function edgarDeps(config: Config, deps: ReportDeps = {}): EdgarDeps {
 
 export function llmConfig(config: Config, deps: ReportDeps = {}): LlmConfig {
   // Bankr's LLM Gateway serves the model calls when its key is set. It never touches a swap or a wallet.
+  const openrouter: LlmConfig = { apiKey: config.openrouterApiKey, model: config.openrouterModel, provider: "openrouter", fetch: deps.fetch };
   if (config.bankrApiKey) {
-    return { apiKey: config.bankrApiKey, model: config.bankrModel, provider: "bankr", baseUrl: BANKR_ENDPOINT, fetch: deps.fetch };
+    // OpenRouter answers if Bankr fails, e.g. 402 with no credits, so a gateway outage never blocks research.
+    return {
+      apiKey: config.bankrApiKey,
+      model: config.bankrModel,
+      provider: "bankr",
+      baseUrl: BANKR_ENDPOINT,
+      fetch: deps.fetch,
+      ...(openrouter.apiKey ? { fallback: openrouter } : {}),
+    };
   }
-  return { apiKey: config.openrouterApiKey, model: config.openrouterModel, provider: "openrouter", fetch: deps.fetch };
+  return openrouter;
 }
 
 /** The close on or before a date, from sorted candles. */
@@ -59,6 +68,7 @@ export async function researchReport(symbol: string, config: Config, deps: Repor
     llm: llmConfig(config, deps),
     databasePath: config.databasePath,
     nowMs,
+    dailyLimit: config.llmDailyTotal,
   });
 
   const report = buildReport({

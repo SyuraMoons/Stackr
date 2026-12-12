@@ -1,5 +1,5 @@
 import { getAddress, parseUnits } from "viem";
-import { insertDecision, insertResearchReport, setThesis } from "../db";
+import { insertDecision, insertResearchReport, setThesis, takeLlmCall } from "../db";
 import { errorText, rowFor, type MarketSnapshot } from "../market";
 import { USDC_DECIMALS } from "../network";
 import {
@@ -125,7 +125,15 @@ export async function runResearch(wallet: AgentWalletRow, market: MarketSnapshot
       }
 
       // A note is worth a model call only when the scores asked for a trade. Routine waits stay as the reason.
-      if (deps.thesis && decision.proposed !== "wait") {
+      // Each wallet has a daily allowance of notes, inside a ceiling for all wallets. Past either, the decision stands without one.
+      if (
+        deps.thesis &&
+        decision.proposed !== "wait" &&
+        takeLlmCall(config.databasePath, [
+          { scope: `wallet:${wallet.id}`, limit: config.llmDailyPerWallet },
+          { scope: "all", limit: config.llmDailyTotal },
+        ])
+      ) {
         try {
           const note = await deps.thesis({
             symbol: snapshot.symbol,

@@ -263,3 +263,23 @@ test("a held lock turns the run away", async () => {
   assert.equal((await runResearch(wallet, [snapshot()], deps({}))).status, "busy");
   unlockWallet(path, wallet.id, "other");
 });
+
+test("past a wallet's daily allowance of notes the decision still lands, without a model call", async () => {
+  const wallet = { ...newWallet(), address: WALLET };
+  let thesisCalls = 0;
+  const capped = {
+    ...deps({
+      thesis: async () => {
+        thesisCalls += 1;
+        return "A note.";
+      },
+    }),
+    config: { ...config, llmDailyPerWallet: 1 },
+  };
+  await runResearch(wallet, [snapshot()], capped);
+  await runResearch(wallet, [snapshot()], capped);
+  assert.equal(thesisCalls, 1);
+  const [second, first] = decisionsForWallet(path, WALLET, 10).filter((row) => researchReportFor(path, row.id)?.proposed !== "wait");
+  assert.equal(researchReportFor(path, first.id)?.thesis, "A note.");
+  assert.equal(researchReportFor(path, second.id)?.thesis, null);
+});

@@ -1,4 +1,5 @@
 import { loadConfig } from "@/lib/config";
+import { stampManualRun } from "@/lib/db";
 import { readMarket } from "@/lib/market";
 import { realResearchDeps } from "@/lib/research/deps";
 import { runResearch } from "@/lib/research/runResearch";
@@ -27,6 +28,12 @@ export async function POST(request: Request, { params }: Params) {
   if (wallet.pausedAt) return jsonError(409, "This agent is paused. Resume it to run.");
 
   const config = loadConfig();
+  // Every press can read the market and write notes, so one wallet may be run by hand once a minute.
+  const waitMs = stampManualRun(config.databasePath, wallet.id, config.runCooldownMs);
+  if (waitMs > 0) {
+    const seconds = Math.ceil(waitMs / 1000);
+    return jsonError(429, `This agent was run a moment ago. Try again in ${seconds}s.`);
+  }
   try {
     const market = await readMarket(config);
     // Base Sepolia only: the mock router fills at the mainnet price just read. Mainnet never loads it.

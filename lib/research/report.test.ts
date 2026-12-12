@@ -70,6 +70,8 @@ test("Bankr serves the model calls when its key is set, and OpenRouter otherwise
   assert.equal(bankr.provider, "bankr");
   assert.equal(bankr.baseUrl, "https://llm.bankr.bot/v1/chat/completions");
   assert.equal(bankr.model, "claude-haiku-5.5");
+  assert.equal(bankr.fallback?.provider, "openrouter");
+  assert.equal(llmConfig({ ...base, bankrApiKey: "bk_x", openrouterApiKey: null }).fallback, undefined);
   const router = llmConfig({ ...base, bankrApiKey: null, openrouterApiKey: "or_x" });
   assert.equal(router.provider, "openrouter");
   assert.equal(router.baseUrl, undefined);

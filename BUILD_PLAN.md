@@ -64,7 +64,7 @@ Done when a funded research-agent wallet holds NVDAc bought on a passing score, 
 
 - Pure TypeScript scoring with tests. The model is not in those functions.
 - SEC EDGAR facts for the eight fundamentals. Daily prices from Tiingo's free end-of-day API (split-adjusted; the stored history is replaced if Tiingo restates it).
-- A model through OpenRouter (`OPENROUTER_API_KEY`) classifies 8-K events and writes a note after the decision. Its output is validated against a strict shape and clamped. It does not see or change the gates.
+- A model through the Bankr LLM Gateway (`BANKR_API_KEY`), or OpenRouter (`OPENROUTER_API_KEY`) as the fallback, classifies 8-K events and writes a note after the decision. Its output is validated against a strict shape and clamped. It does not see or change the gates.
 - Same swap path and same signing guard as the gap agent.
 - If time runs out: ship fundamentals and technicals with sentiment marked unknown, and say that unknown sentiment blocks a new buy. Do not drop the gate to make a buy happen.
 

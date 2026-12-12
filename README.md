@@ -1,69 +1,141 @@
 # Stackr
 
-Agents that earn a stock treasury.
+**Agents that earn a stock treasury on Base, and show their work.**
 
-A visitor connects a Base wallet and signs in. Stackr gives that visitor their own agent wallets, one per agent. The visitor funds an agent with USDC. The agent researches, trades, and keeps what it earns as tokenized stocks on Base. Each visitor's agents are separate: their own wallet, their own treasury, their own record. Nothing is pooled.
+Base Stocks Maxxing Season · Track: **Agentic Stock Finance** · Partner: **Bankr** (LLM Gateway)
 
-Two agents, two ways to earn the treasury. Both trade for real, from the visitor's agent wallet, inside a size cap.
+> Demo video: _add link_ · X post: _add link_ · Live app: _add link_
 
-**Gap agent. Earns from the price gap.** It compares Coinbase's published value for a stock token with the Base pool price. When the pool is cheaper than the published value by more than the round-trip cost, it buys. When the pool is richer by more than the cost, it sells what it holds. Otherwise it refuses and records why. A printed gap is not a profit, so most ticks may be refusals. That refusal is the honest result, and it is shown.
+You sign in with a Base wallet, fund an agent with USDC (plus a little ETH for gas), and it trades tokenized stocks (NVDAc, TSLAc, AAPLc) from its own wallet to build your treasury. Code makes every trade decision. The rule is fixed before the swap, the decision is written down before the swap, and a small pure function checks every transaction before the server signs it. A language model reads filings and writes notes; it never picks the trade. Each treasury is scored against simply buying the same stocks and holding them, and the page says so when holding wins.
 
-**Research agent. Earns by picking and timing companies.** It scores the company behind the token from SEC filings, daily prices, and primary-source events, then buys, sells, or waits. The scores and gates are code. A language model (through OpenRouter) may classify a filing event and write a note under a decision. It does not change a number or skip a gate. It will not pay more than 2% above the published value. The rules are in [RESEARCH_AGENT.md](RESEARCH_AGENT.md).
+---
 
-The page shows, for each of the visitor's agents: USDC in, stocks held (as shares), every decision with its reason, every transaction hash, and the result against buying the same stocks once with the same USDC and holding.
+## Why Stackr is different
 
-How the two prices come apart is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+| | Stackr |
+|---|---|
+| **Real money, real wallets** | Each visitor gets their own agent wallet per agent (Coinbase Developer Platform server wallets). Nothing is pooled. It is not paper trading and it does not just hand you calldata to sign. |
+| **Rules decide, the model only classifies** | Both agents decide in deterministic TypeScript. The model's one input is a strictly parsed, clamped classification of each SEC 8-K (−2 to +2, plus an adverse flag) that feeds the 15% sentiment score and the adverse-event gate. It can't override a failed gate, raise a cap or touch a wallet, and it writes its note *after* the decision. |
+| **A guard before every signature** | `lib/guard.ts` is a pure function (no network, no clock, no config reads). It allows three kinds of transaction and refuses everything else. Every signature, withdrawals included, goes through one entry point (`sendGuarded` in `lib/cdp.ts`), which also refuses if the signing account isn't the wallet the guard checked. |
+| **Written before the swap** | Every decision is a database row before any transaction is sent, so a refusal can't be hidden. A fill is recorded only from a confirmed receipt, with amounts read from the Transfer logs. |
+| **Scored against holding** | Shares held, USDC left and what was withdrawn, compared with putting each deposit into the same names in equal parts at the NAV on the day it arrived. New money doesn't inflate the result, and a missing price hides the figure instead of guessing it. |
+| **Refusals are the honest result** | A printed gap is not a profit. Most ticks are refusals, each with its reason, and they're all shown. |
 
-## The visitor's flow
+## Two agents, two ways to earn
 
-1. Connect a Base wallet and sign in (sign a message, so the session is proven, not just an address in a cookie).
-2. Confirm you are not a US person. Tokenized stocks on Base are not offered to US users.
-3. Pick an agent. Stackr creates that agent's wallet for you, once.
-4. Send USDC to it. That is the agent's starting treasury.
-5. The agent runs on its timer, or when you press Run. Each decision is written before any swap.
-6. Withdraw at any time. A withdrawal goes only to the wallet that signed in.
+**Gap agent. Earns from the price gap.** It compares Coinbase's published value (NAV) for a stock token with the Aerodrome pool price on Base. It buys when the pool is cheaper by more than the measured round-trip cost (at least 1%), sells what it holds when the pool is richer by more than that, and otherwise refuses and records why. It's the check a mint-and-redeem desk runs, cut down to what a normal wallet can do: a pool swap. → [HOW_IT_WORKS.md](HOW_IT_WORKS.md)
 
-## Money and keys
+**Research agent. Earns by picking and timing companies.** It scores the company behind the token:
 
-- One agent wallet per visitor per agent. A visitor's USDC is never mixed with another visitor's, or with the other agent's.
-- The agent wallets are Coinbase Developer Platform server wallets. Stackr's server signs their trades, so Stackr's CDP keys control them. That is custody, and the page says so. Code limits what the server will sign: swaps between USDC and the watched stock tokens, inside `MAX_TRADE_USD`, and withdrawals to the owner's address only.
-- A non-custodial version, where the agent spends from the visitor's own Base Account under a spend limit, is the upgrade path. It is not in the first build.
+- **IDS** = 0.45 × fundamentals (eight figures from SEC EDGAR XBRL) + 0.40 × technicals (Tiingo daily candles: SMA20/50/200, RSI, MACD, ATR, volume) + 0.15 × sentiment (the company's own 8-Ks, classified by the model).
 
-## What it does not do
+A new buy needs IDS of at least 65, a close above SMA20 above SMA50, positive revenue growth and operating cash flow, at least 80% data coverage, a filing no older than 150 days, known sentiment, no open adverse event, and a pool price no more than 2% above NAV. It exits when the close falls back under SMA20 or the thesis breaks, but holds a sell back while the pool is more than 2% under NAV. → [RESEARCH_AGENT.md](RESEARCH_AGENT.md)
 
-- No token launch, no x402 fee, no pooled fund, no deposits from US users.
-- No withdrawal to any address except the one that owns the agent.
-- No model in the trade decision. The model writes notes and classifies events. The rules decide.
-- No invented trades. A refusal stays a refusal. If an agent loses to buy-and-hold, the page says so.
-- Neither agent can mint or redeem the token, so neither keeps the token aligned with the share. Authorized firms do that.
+The two agents read the same prices and can disagree: one buys a wide discount, the other waits for the company gates. Both rows are kept.
 
-## Status
+## How a tick works
 
-In code: the published value (Coinbase token list) and the Aerodrome pool price are read, and a shared worker logs a market row per watched stock every tick. Sign-in is a signed message checked on the server. The US check, agent wallets (create, deposit address, balance, withdraw), the signing guard, the Metarouter swap code, and the per-wallet lock are built. Both agents run through the same write-before-swap flow: the gap agent from `lib/runAgent.ts`, the research agent from `lib/research/runResearch.ts`. Deposits are found by scanning USDC transfers into each agent wallet. The agent page (`/agents/[id]`) shows USDC in and out, shares held, every decision with its reason and hash, and the result against buying and holding.
+```mermaid
+flowchart LR
+  A[Coinbase NAV list<br/>+ Aerodrome pool price] --> B{Rule / scores<br/>deterministic code}
+  S[SEC EDGAR + Tiingo<br/>+ 8-K events] --> B
+  B -->|refuse / wait| R[(Decision row<br/>with reason)]
+  B -->|buy / sell| W[(Decision row<br/>written first)]
+  W --> G{Signing guard<br/>lib/guard.ts}
+  G -->|refused| R
+  G -->|allowed| X[CDP wallet signs<br/>Metarouter swap<br/>+ Builder Code]
+  X --> T[Tx hash on the row<br/>Treasury vs buy-and-hold]
+  L[LLM: 8-K classification<br/>Bankr Gateway / OpenRouter] -.strict, clamped.-> S
+  B -.after the decision.-> N[LLM note under the row]
+```
 
-Not yet checked against the real world:
+## Safety: what stops the server from losing your money
 
-- No real funded swap has run on mainnet yet. Run `scripts/swap-test.ts` first ([BUILD_PLAN.md](BUILD_PLAN.md), phase 4). On Base Sepolia, through the mock router at live mainnet prices, a gap-agent buy, a gap-agent sell and a research-agent exit sell have filled.
-- A worker started before a code change keeps running the old rules: `tsx` does not reload. Restart `npm run dev` (or `dev:both`) after pulling, and always before funding a mainnet wallet.
-- The research agent's figures have been tested against synthetic filings, not yet against live SEC and Tiingo data. Run `npm run research:report` with real keys and compare the figures with the latest 10-Q before trusting a score.
-- The research agent ships NVDAc only. TSLAc and AAPLc are registered but off until NVDAc reconciles (`RESEARCH_SYMBOLS`).
+The server holds the keys that sign for the agent wallets. That is custody, and the app tells you so before you deposit. So the limits live in code, not in a prompt:
 
-The order of work is [BUILD_PLAN.md](BUILD_PLAN.md). Hackathon notes are in [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). The page follows [FRONTEND.md](FRONTEND.md).
+- **Signing guard** (`lib/guard.ts`, pure and tested). It allows only:
+  1. a transfer of USDC, a watched token or ETH **to the wallet's owner** (a withdrawal);
+  2. an approve of USDC or a watched token **to the router, inside the cap**;
+  3. one single-pool exact-input swap through the router's `execute`, **between USDC and a watched token's own pool, inside the cap and slippage, paid by and delivered back to the agent wallet**.
 
-## Run
+  Everything else is refused, including extra calldata and any swap deadline more than 10 minutes away. The Builder Code suffix is stripped only when it exactly matches the configured one, and every check still runs after that.
+- **Caps:**
+  - `MAX_TRADE_USD`: default 25 USDC a trade.
+  - `MAX_SLIPPAGE_BPS`: default 1%, enforced onchain through `minAmountOut`. Each trade uses the smaller of this and the gap being chased.
+  - `MAX_POSITION_USD` (gap agent): default 100 USDC a stock, counting the larger of market value and net USDC paid, so a falling price doesn't free room to buy more.
+  - The research agent never adds to an open position, so it holds at most one trade's worth per name.
+- **Freshness:** on mainnet the NAV counts as current only during the NYSE regular session, 15 minutes after the open to the close, with the holiday and early-close calendar (`lib/marketHours.ts`). Outside it every decision refuses with `outside US market hours`. A stale or missing NAV blocks a trade.
+- **Token policy:** a trade is refused when the token has `paused_features` set or `isAuthorized` returns false, and every swap is simulated before it's sent.
+- **Eligibility:** US persons, US territories included, are refused before any agent wallet is created (self-attestation plus an offline GeoIP check). The refusal sticks to the address, and in production wallet creation fails closed when the country is unknown.
+- **Sign-in:** SIWE through viem's `verifySiweMessage`, so smart-wallet signatures work too. It uses a single-use 5-minute nonce, a same-origin check and an HttpOnly HMAC-signed cookie.
+- **Withdrawals:** only to the wallet that signed in, whenever the agent isn't mid-trade. They need a little ETH in the agent wallet for gas.
+- **Operations:**
+  - A per-wallet lock, so overlapping ticks can't trade the same wallet.
+  - A per-wallet pause, checked again at every signature, so it stops a run already in progress.
+  - Safe shutdown.
+  - A cooldown on Run now.
+  - Daily caps on model calls: notes per wallet (`LLM_DAILY_PER_WALLET`) and all calls in total (`LLM_DAILY_TOTAL`).
+- **Untrusted filings:** 8-K text goes to the model marked as untrusted. The answer is strictly parsed and clamped, and it can only resolve adverse events that are actually open.
 
-One Next.js app. The page and the worker share `lib/` and `data/stackr.sqlite`. Needs Node 22.5 or later (`node:sqlite`). The worker loads `.env.local` the same way Next does.
+## Proof
+
+**Swaps that filled on Base Sepolia.** These ran through the agents' own code path: decision row first, then the guard, then the swap. They used a mock Metarouter that fills at the live mainnet pool price (minus 5 bps), and the agents compared that price with the live mainnet NAV. Testnet skips the market-hours and staleness checks so it can trade at any hour. These three ran on a weekend, when mainnet would have refused them.
+
+| Agent | Action | Size | Tx |
+|---|---|---|---|
+| Gap | Sell TSLAc (pool richer than NAV by more than the cost) | 1.50 USDC out | [0x9e03…ea59](https://sepolia.basescan.org/tx/0x9e0346539260ef428d6d3635dadbfd1da5c3a83d72c5f2c77239420598c7ea59) |
+| Research | Sell NVDAc (exit: close back under SMA20) | 1.30 USDC out | [0x8f6b…f9007](https://sepolia.basescan.org/tx/0x8f6bab295cec9c60d6a0a01a1d7307039b1a054e0d19e8b3ee59727f1b4f9007) |
+| Gap | Buy NVDAc (pool cheaper than NAV by more than the cost) | 2.50 USDC in | [0xc1cb…de65](https://sepolia.basescan.org/tx/0xc1cb5aac27cd44ff1abc0c6d74dd10666fc2f86014b5ce822dc046483033de65) |
+
+All three receipts have status success. They were recorded in an earlier testnet database (now in `data/backup/`), so the live testnet app doesn't list them; the links are the proof. These swaps ran before the Builder Code was configured, so their calldata doesn't carry the ERC-8021 suffix. Swaps sent now do.
+
+**Refusals on record.** The mainnet worker logs a decision for every watched stock on every tick. The current log is all refusals, mostly `outside US market hours: weekend`. On weekdays the rest are `gap is inside the cost` and feed timeouts. That is the rule working, and the page shows each one.
+
+**Tests.** `npm test` passes 280 of 280, covering the guard, the gap rule, scoring bands, indicators, XBRL parsing, market hours, eligibility, sessions, swaps, deposits, the treasury maths and the model-call caps. `npm run typecheck` is clean.
+
+**Mainnet.** The production swap calldata, with the Builder Code suffix, passes the guard and simulates cleanly through the Aerodrome Metarouter for NVDAc, TSLAc and AAPLc. This was checked by hand with `eth_call` and state overrides, with no funds spent (see [BUILD_PLAN.md](BUILD_PLAN.md), phase 4). A funded round trip uses `scripts/swap-test.ts … --path direct` from a separate test wallet, with the agent's calldata builder and guard check. Its hash goes here once it has run.
+
+## Built on Base
+
+- **Tokenized stocks (B20).** NAV comes from Coinbase's public token list. Shares are shown with `balanceOfUI` and `uiMultiplier`. Each token is pinned to a fixed contract address for signing (`lib/pool.ts`).
+- **Aerodrome Metarouter** (`0x0fEf9e88A7b76BCDBF451780C6774FE32965Ee98`). We found by reading the chain that the stock pools sit on factory `0x9CB2…`, which none of the routers in Aerodrome's Slipstream README reach. This is the one router we found that does. See [BUILD_PLAN.md](BUILD_PLAN.md), phase 4.
+- **Builder Code `bc_f1n8xtdo` (ERC-8021).** It's on every swap and approve an agent sends. You can verify it on Basescan (the input ends in the `8021` marker) or at builder-code-checker.vercel.app.
+- **Coinbase Developer Platform** server wallets, one per visitor per agent.
+
+## Bankr
+
+The research agent's model calls go through the **Bankr LLM Gateway** (`llm.bankr.bot`, OpenAI-compatible) when `BANKR_API_KEY` is set. If `OPENROUTER_API_KEY` is also set, OpenRouter is the fallback, so a gateway failure (for example 402, out of credits) doesn't block research. The gateway serves only model calls. Swaps never go through it, so the signing guard stays the only path to a signature. The daily caps on model calls apply to both providers.
+
+## Try it on Base Sepolia (no real money)
+
+1. Add the network to MetaMask:
+
+   | Field | Value |
+   |---|---|
+   | Network name | Base Sepolia |
+   | RPC URL | `https://sepolia.base.org` |
+   | Chain ID | `84532` |
+   | Currency symbol | ETH |
+   | Block explorer | `https://sepolia.basescan.org` |
+
+2. Get test USDC from the [Circle faucet](https://faucet.circle.com) (choose Base Sepolia). It sends 20 USDC per claim, with no gas needed. Also get some Base Sepolia ETH from any Base Sepolia faucet. You need it to send the USDC, and the agent needs it for gas.
+3. Import the token in MetaMask: address `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, symbol `USDC`, decimals `6`. This is the USDC the testnet app uses.
+4. Open the testnet app, sign in, confirm you are not a US person, and pick an agent. Send USDC **and about 0.0005 ETH** to the agent wallet it shows you. Without ETH every trade is refused with `No ETH in the wallet for gas`.
+5. Press **Run now**, or wait for the timer. Testnet trades at any hour, so you'll see a decision, and a swap when the rule fires.
+6. Withdraw whenever the agent isn't mid-trade. It goes back to the wallet you signed in with.
+
+The testnet stocks are mock tokens. A mock router fills them at the live mainnet pool price, and the agents compare that price with the live mainnet NAV, so they apply the same rules to real prices. Testnet skips only the market-hours and staleness checks.
+
+## Run it locally
+
+Needs Node 22.13 or later (`node:sqlite`).
 
 ```bash
 npm install
-cp .env.example .env.local
+cp .env.example .env.local     # fill in keys, never commit them
 npm test
-npm run dev
+npm run dev                    # page + worker, mainnet mode, port 3000
 ```
-
-`npm run dev` starts the page and the worker on your machine. The worker ticks every `TICK_MS` (default 5 minutes). `npm run tick` runs one pass and exits.
-
-Two modes, each its own server, worker and database:
 
 | | Mainnet | Testnet |
 |---|---|---|
@@ -73,8 +145,60 @@ Two modes, each its own server, worker and database:
 | Hours | NYSE regular session only | Any hour |
 | Database | `data/stackr.sqlite` | `data/stackr-sepolia.sqlite` |
 
-`npm run dev:both` starts both. The nav shows MAINNET or TESTNET, and its switch link opens the same page on the other server. Testnet pages also carry an amber banner.
+`npm run dev:both` starts both, and the nav switches between them. `npm run tick` runs one worker pass. `npm run research:report` scores one name and prints every figure, gate and the decision, with no wallet and no swap.
 
-Keys: the price reads use public endpoints. Agent wallets need CDP keys (`CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `CDP_WALLET_SECRET`). The research agent needs `SEC_USER_AGENT` (SEC EDGAR requires a descriptive User-Agent with a contact you choose), `TIINGO_API_KEY` (free, daily candles), and `OPENROUTER_API_KEY` (event classification and the note; without it sentiment is unknown, which blocks a new buy). Keys go in `.env.local`, never in git.
+**Keys** (in `.env.local`; see `.env.example`):
 
-`npm run research:report` scores one name and prints every figure, gate and the decision, with no wallet and no swap.
+- **Agent wallets:** CDP keys (`CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `CDP_WALLET_SECRET`).
+- **Sign-in:** `SESSION_SECRET`.
+- **Research agent:** `SEC_USER_AGENT`, `TIINGO_API_KEY` (free), and a model key, either `BANKR_API_KEY` (preferred) or `OPENROUTER_API_KEY`. Without a model key, a new 8-K can't be classified, so sentiment is unknown and a new buy is blocked. With no new 8-K, sentiment counts as neutral (50).
+- **Swaps:** `AERODROME_CL_ROUTER` and `BUILDER_CODE`.
+
+Price reads use public endpoints.
+
+## Repo map
+
+| Path | What it is |
+|---|---|
+| `lib/guard.ts` | The signing guard: pure, with the allow-list above |
+| `lib/rule.ts` | The gap agent's rule |
+| `lib/research/` | Research agent: `facts` (XBRL), `indicators`, `score`, `decide`, `events` (8-Ks), `llm`, `runResearch` |
+| `lib/runAgent.ts` | Write-before-swap execution, wallet lock and holdings, shared by both agents |
+| `lib/swap.ts` | Metarouter calldata plus the Builder Code suffix |
+| `lib/treasury.ts`, `lib/deposits.ts` | Treasury against buy-and-hold, and deposit scanning |
+| `lib/eligibility.ts`, `lib/session.ts` | US check and signed-message sign-in |
+| `worker/` | The timer that ticks every funded agent wallet |
+| `contracts/src/` | Mock stock token and mock Metarouter, for testnet only |
+| `scripts/swap-test.ts` | A manual mainnet swap, capped by `SWAP_TEST_MAX_USD` |
+| `app/` | Landing, dashboard, markets, stock pages and the agent treasury page |
+
+## What it does not do
+
+- No token launch, no pooled fund, and no deposits from US users.
+- No withdrawal to any address except the owner's.
+- No model choosing the trade. The model only classifies filings, which feed one scored input, and it can't override a gate or raise a cap.
+- No invented trades. A refusal stays a refusal, and if an agent loses to buy-and-hold, the page says so.
+- Neither agent can mint or redeem the token, so neither keeps it aligned with the share. Authorized firms do that.
+
+## Known limits
+
+- **Custody.** Stackr's server holds the CDP keys for the agent wallets. The guard limits what it will sign, but it is still custody. This is a hackathon build, so keep deposits small.
+- **No funded mainnet swap is recorded yet.** See Proof above.
+- **The research agent ships NVDAc only.** TSLAc and AAPLc are registered but stay off until NVDAc's figures are reconciled against the latest 10-Q (`RESEARCH_SYMBOLS`).
+- **The wallet lock expires after 5 minutes.** That matches Run now's time limit, so it holds as long as a run finishes within it.
+- **Gas isn't subtracted from the result.** It is shown separately.
+- **Restart the worker after pulling code.** It runs under `tsx`, which doesn't reload, so a running worker keeps the old rules.
+
+## Next
+
+- **Non-custodial:** the agent spends from the visitor's own Base Account under a spend limit, so Stackr never holds the keys.
+- **An earning loop:** sell the research reports (for example over x402) and sweep the revenue into the treasury.
+- **More names** on the research agent, once each reconciles.
+
+## Docs
+
+- [HOW_IT_WORKS.md](HOW_IT_WORKS.md): why the pool price and the NAV come apart, and who closes the gap.
+- [RESEARCH_AGENT.md](RESEARCH_AGENT.md): every score, band and gate.
+- [BUILD_PLAN.md](BUILD_PLAN.md): build order and swap-path findings.
+- [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md): hackathon context and nearby products.
+- [FRONTEND.md](FRONTEND.md): the design system.

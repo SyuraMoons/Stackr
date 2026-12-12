@@ -169,6 +169,18 @@ export function openDatabase(path: string): DatabaseSync {
       classified_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS event_classes_symbol ON event_classes (symbol, filed_at);
+
+    CREATE TABLE IF NOT EXISTS llm_usage (
+      scope TEXT NOT NULL,
+      day TEXT NOT NULL,
+      calls INTEGER NOT NULL,
+      PRIMARY KEY (scope, day)
+    );
+
+    CREATE TABLE IF NOT EXISTS run_stamps (
+      wallet_id INTEGER PRIMARY KEY,
+      at INTEGER NOT NULL
+    );
   `);
   return database;
 }
@@ -951,4 +963,61 @@ export function marketSeries(path: string, symbol: string, limit: number): Decis
     .prepare(`SELECT ${decisionColumns} FROM decisions WHERE owner IS NULL AND symbol = ? ORDER BY id DESC LIMIT ?`)
     .all(symbol, limit) as StoredDecision[];
   return rows.map(toDecision).reverse();
+}
+
+/** One counter and its ceiling, e.g. `{ scope: "wallet:7", limit: 20 }` or `{ scope: "all", limit: 300 }`. */
+export type UsageLimit = { scope: string; limit: number };
+
+/**
+ * Takes one model call from every counter named, for the UTC day of `now`, or from none. Returns
+ * false, and counts nothing, when any of them is already at its ceiling. The worker and the Run
+ * route are separate processes, so the check and the count happen in one write transaction.
+ */
+export function takeLlmCall(path: string, limits: UsageLimit[], now = Date.now()): boolean {
+  const db = openDatabase(path);
+  const day = new Date(now).toISOString().slice(0, 10);
+  const read = db.prepare("SELECT calls FROM llm_usage WHERE scope = ? AND day = ?");
+  const bump = db.prepare(
+    `INSERT INTO llm_usage (scope, day, calls) VALUES (?, ?, 1)
+     ON CONFLICT (scope, day) DO UPDATE SET calls = calls + 1`,
+  );
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const full = limits.some(({ scope, limit }) => {
+      const row = read.get(scope, day) as { calls: number } | undefined;
+      return (row?.calls ?? 0) >= limit;
+    });
+    if (!full) for (const { scope } of limits) bump.run(scope, day);
+    db.exec("COMMIT");
+    return !full;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Model calls counted so far today for one scope. */
+export function llmCallsToday(path: string, scope: string, now = Date.now()): number {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const row = openDatabase(path).prepare("SELECT calls FROM llm_usage WHERE scope = ? AND day = ?").get(scope, day) as
+    | { calls: number }
+    | undefined;
+  return row?.calls ?? 0;
+}
+
+/**
+ * Stamps a manual run on this wallet unless one was stamped less than `cooldownMs` ago. Returns 0
+ * when stamped, otherwise the milliseconds left to wait.
+ */
+export function stampManualRun(path: string, walletId: number, cooldownMs: number, now = Date.now()): number {
+  const db = openDatabase(path);
+  const result = db
+    .prepare(
+      `INSERT INTO run_stamps (wallet_id, at) VALUES (?, ?)
+       ON CONFLICT (wallet_id) DO UPDATE SET at = excluded.at WHERE run_stamps.at <= ?`,
+    )
+    .run(walletId, now, now - cooldownMs);
+  if (Number(result.changes) > 0) return 0;
+  const row = db.prepare("SELECT at FROM run_stamps WHERE wallet_id = ?").get(walletId) as { at: number };
+  return Math.max(1, row.at + cooldownMs - now);
 }

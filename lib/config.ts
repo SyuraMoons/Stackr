@@ -33,6 +33,12 @@ export type Config = {
   bankrApiKey: string | null;
   /** A Bankr model id, with no vendor prefix. */
   bankrModel: string;
+  /** Most model calls one agent wallet may cause per UTC day (the thesis notes). Past it, the decision stands without a note. */
+  llmDailyPerWallet: number;
+  /** Most model calls across every wallet per UTC day, filings included: a ceiling no number of accounts can pass. */
+  llmDailyTotal: number;
+  /** Least time between two Run now presses on one wallet. */
+  runCooldownMs: number;
   /** Signs the login cookie. Null until set; routes that need it refuse to run without it. */
   sessionSecret: string | null;
 };
@@ -89,6 +95,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     openrouterModel: env.OPENROUTER_MODEL?.trim() || "anthropic/claude-haiku-5.5",
     bankrApiKey: env.BANKR_API_KEY?.trim() || null,
     bankrModel: env.BANKR_LLM_MODEL?.trim() || "claude-haiku-5.5",
+    llmDailyPerWallet: numberFrom(env.LLM_DAILY_PER_WALLET, 20),
+    llmDailyTotal: numberFrom(env.LLM_DAILY_TOTAL, 300),
+    runCooldownMs: numberFrom(env.RUN_COOLDOWN_MS, 60_000),
     sessionSecret: env.SESSION_SECRET || null,
   };
 }
