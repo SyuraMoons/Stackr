@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { truncateAddress } from "@/lib/format";
 import { useSession } from "@/components/session";
+import { StackrMark } from "@/components/stackr-mark";
 import type { ModeInfo } from "@/lib/mode";
 
 type NavLink = { href: string; label: string; match: (path: string) => boolean };
@@ -33,6 +34,7 @@ export function NavBar({ poolUnwired, mode }: { poolUnwired: boolean; mode: Mode
       <header className="nav nav-landing">
         <div className="nav-inner">
           <Link href="/" className="brand">
+            <StackrMark size={34} />
             Stackr
           </Link>
           <ModeChip mode={mode} />
@@ -48,6 +50,7 @@ export function NavBar({ poolUnwired, mode }: { poolUnwired: boolean; mode: Mode
     <header className="nav">
       <div className="nav-inner">
         <Link href="/" className="brand" onClick={() => setOpen(false)}>
+          <StackrMark size={30} />
           Stackr
         </Link>
         <ModeSwitch mode={mode} pathname={pathname} />

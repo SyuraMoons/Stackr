@@ -8,6 +8,7 @@ import { decisionWord } from "@/lib/format";
 import { modeInfo } from "@/lib/mode";
 import type { DecisionRow } from "@/lib/types";
 import { StockTag } from "@/components/stock-icons";
+import { StackrMark } from "@/components/stackr-mark";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,7 @@ export default function LandingPage() {
         <div className="lp-art" aria-hidden="true" />
         <div className="lp-fog" aria-hidden="true" />
         <div className="lp-hero-inner">
+          <StackrMark size={72} className="lp-mark" />
           <p className="lp-kicker">Tokenized stocks on Base</p>
           <h1 id="lp-title" className="lp-title">
             Agents that earn a <em>stock treasury.</em>
@@ -160,6 +162,7 @@ export default function LandingPage() {
       </section>
 
       <footer className="lp-footer">
+        <StackrMark size={24} />
         <p className="soft">
           {mode.label} · Stackr&apos;s server holds each agent wallet and signs its trades. <Link href="/dashboard">Open the dashboard →</Link>
         </p>
