@@ -102,7 +102,7 @@ export function checkTx(tx: GuardTx, ctx: GuardContext): GuardResult {
   if (!isToken && !isUsdc && !isRouter) return refuse("This contract is not on the allowlist.");
   if (value !== 0n) return refuse("Calls to contracts may not carry ETH.");
 
-  const data = stripSuffix(rawData, isRouter ? ctx.dataSuffix : null);
+  const data = stripSuffix(rawData, ctx.dataSuffix);
 
   if (isRouter) return checkSwap(data, ctx);
   return checkErc20(tx.to, data, ctx);

@@ -10,7 +10,7 @@ const USDC: Address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const NVDA: Address = "0xb20000000000000000000078ee7ce2fE4908108C";
 const ROUTER: Address = "0x5555555555555555555555555555555555555555";
 const POOL: Address = "0x6666666666666666666666666666666666666666";
-const SUFFIX: Hex = "0xdddddddd62635f6f72";
+const SUFFIX: Hex = "0x62635f66316e387874646f0b0080218021802180218021802180218021";
 const NOW = 1_800_000_000;
 const token = { symbol: "NVDAc", address: NVDA, decimals: 8 };
 
@@ -97,6 +97,11 @@ test("slippage is the limit, but never more than the gap", () => {
   assert.equal(slippageFor(-200, 100), 100);
   assert.equal(slippageFor(150, 300), 150);
   assert.equal(slippageFor(0.2, 100), 1);
+});
+
+test("a trade with no gap to chase gets the configured limit, not 1 bp", () => {
+  assert.equal(slippageFor(0, 100), 100);
+  assert.equal(slippageFor(0, 50), 50);
 });
 
 test("a built swap passes the guard, with and without the Builder Code", () => {

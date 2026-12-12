@@ -42,7 +42,7 @@ Done when one gap-agent row for a visitor's agent wallet has a transaction hash,
 - Each tick, for each funded gap-agent wallet: run `lib/rule.ts` on the latest prices. Buy, sell what it holds, or refuse.
 - Swap path: CDP swap if it routes the token, otherwise a direct Aerodrome router call with viem. Pick one on day one and stick to it. Slippage limit from the measured round trip.
 - Refuse when the feed is stale, the pool is too thin, `paused_features` is set, or `isAuthorized` is false.
-- Builder Code (ERC-8021 suffix) on every swap.
+- Builder Code (ERC-8021 suffix) on every swap and approve. Set `BUILDER_CODE` (ours is `bc_f1n8xtdo`). Verify a tx on Basescan (input ends in the `8021` marker) or at builder-code-checker.vercel.app.
 
 Swap path, as built (found by reading the chain, not by assumption):
 

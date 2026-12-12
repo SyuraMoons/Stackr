@@ -71,8 +71,12 @@ export type SwapResult =
   | { status: "reverted"; hash: Hex }
   | { status: "unconfirmed"; hash: Hex };
 
-/** Slippage allowed on this trade. Never more than the configured limit, and never more than the gap it chases. */
+/**
+ * Slippage allowed on this trade. Never more than the configured limit, and never more than the gap it chases.
+ * A gap of zero means the trade chases no gap (the research agent), so it gets the configured limit.
+ */
 export function slippageFor(gapBps: number, maxSlippageBps: number): number {
+  if (gapBps === 0) return maxSlippageBps;
   return Math.max(1, Math.min(maxSlippageBps, Math.floor(Math.abs(gapBps))));
 }
 
@@ -164,9 +168,10 @@ export async function executeSwap(deps: SwapDeps, input: SwapInput): Promise<Swa
     // Approve the trade cap, not just this trade, so later trades skip the approval. The guard allows nothing larger.
     const cap = capInToken(spent, input.guard);
     if (cap === null || cap < input.amountIn) throw new SwapRefusal("Cannot size an approval for this token.");
+    const approveData = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [router, cap] });
     const approveHash = await send({
       to: spent,
-      data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [router, cap] }),
+      data: (input.dataSuffix && input.dataSuffix !== "0x" ? `${approveData}${input.dataSuffix.slice(2)}` : approveData) as Hex,
     });
     const approval = await client.waitForTransactionReceipt({ hash: approveHash, timeout: RECEIPT_TIMEOUT_MS });
     if (approval.status !== "success") throw new SwapRefusal(`The approval failed (${approveHash}).`);
