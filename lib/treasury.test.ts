@@ -140,3 +140,30 @@ test("the wire format carries strings, never bigint, and names each asset", () =
   assert.equal(wire.ledger[1].amount, "0.5");
   assert.deepEqual(wire.summary.held, [{ symbol: "NVDAc", shares: "0.25", value: 27.5 }]);
 });
+
+test("stock sent in counts as money put in, so it is not profit", () => {
+  // 2 tokens arrive when the published value is 100; they are worth 110 now. Nothing was traded.
+  const t = computeTreasury(
+    input({
+      ledger: [entry("deposit", 200_000_000n, "2026-05-01T00:00:00Z", NVDA)],
+      balances: { usdcRaw: 0n, tokens: [{ symbol: "NVDAc", raw: 200_000_000n, shares: "2" }] },
+    }),
+  );
+  near(t.deposited, 200);
+  near(t.valueNow, 220);
+  assert.equal(t.depositsPriced, true);
+  near(t.vsHold, 0);
+});
+
+test("a stock deposit with no logged price hides profit instead of guessing", () => {
+  const t = computeTreasury(
+    input({
+      publishedAt: () => null,
+      ledger: [entry("deposit", 200_000_000n, "2026-05-01T00:00:00Z", NVDA)],
+      balances: { usdcRaw: 0n, tokens: [{ symbol: "NVDAc", raw: 200_000_000n, shares: "2" }] },
+    }),
+  );
+  assert.equal(t.depositsPriced, false);
+  assert.equal(t.vsHold, null);
+  assert.match(vsHoldSentence(t), /profit is not shown/);
+});

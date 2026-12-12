@@ -18,6 +18,8 @@ import {
   formatPercent,
   formatScore,
   formatUsd,
+  formatSupply,
+  formatDay,
 } from "./format.ts";
 
 test("joins a watchlist in sentence form", () => {
@@ -120,4 +122,18 @@ test("scores, percents and dollars say unknown instead of zero", () => {
   assert.equal(formatUsd(1234.5), "$1,234.50");
   assert.equal(formatUsd(-3.2), "\u2212$3.20");
   assert.equal(formatUsd(null), null);
+});
+
+test("formats a token supply", () => {
+  assert.equal(formatSupply(107894.06), "107.9K");
+  assert.equal(formatSupply(6637.25), "6,637");
+  assert.equal(formatSupply(1_200_000), "1.2M");
+  assert.equal(formatSupply(null), null);
+  assert.equal(formatSupply(0), null);
+});
+
+test("formats a mint day in UTC", () => {
+  assert.equal(formatDay("2026-08-12T12:40:59Z"), "2026-08-12");
+  assert.equal(formatDay(null), null);
+  assert.equal(formatDay("nope"), null);
 });
