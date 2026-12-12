@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyEvent, parseClassification, writeThesis } from "./llm.ts";
+import { BANKR_ENDPOINT, classifyEvent, parseClassification, writeThesis } from "./llm.ts";
 
 const valid = (over: Record<string, unknown> = {}) =>
   JSON.stringify({ event_key: "q1-earnings", score: 1, specificity: 0.8, adverse: false, resolves: [], summary: "Results beat guidance.", ...over });
@@ -56,7 +56,7 @@ test("classifyEvent posts the text as untrusted data and returns the parsed answ
 
 test("no key, an HTTP error, or an empty answer all throw", async () => {
   const input = { symbol: "NVDAc", form: "8-K", items: [], filedAt: "2026-05-18", text: "x", openKeys: [] };
-  await assert.rejects(classifyEvent(input, { apiKey: null, model: "m" }), /OPENROUTER_API_KEY/);
+  await assert.rejects(classifyEvent(input, { apiKey: null, model: "m" }), /No model key is set/);
   const bad = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(classifyEvent(input, { apiKey: "k", model: "m", fetch: bad }), /500/);
   const empty = (async () => new Response(JSON.stringify({ choices: [] }), { status: 200 })) as unknown as typeof fetch;
@@ -70,4 +70,28 @@ test("the thesis is plain text, trimmed to a short length", async () => {
     { apiKey: "k", model: "m", fetch: fetchStub },
   );
   assert.equal(note.length, 700);
+});
+
+test("through Bankr the request goes to the Bankr gateway with a bearer key and no response_format", async () => {
+  const seen: { url: string; auth: string; body: Record<string, unknown> } = { url: "", auth: "", body: {} };
+  const fetchStub = (async (url: string, init: { headers: Record<string, string>; body: string }) => {
+    seen.url = url;
+    seen.auth = init.headers.Authorization;
+    seen.body = JSON.parse(init.body) as Record<string, unknown>;
+    return new Response(JSON.stringify({ choices: [{ message: { content: valid() } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const result = await classifyEvent(
+    { symbol: "NVDAc", form: "8-K", items: [], filedAt: "2026-05-18", text: "x", openKeys: [] },
+    { apiKey: "bk_test", model: "claude-haiku-5.5", provider: "bankr", baseUrl: BANKR_ENDPOINT, fetch: fetchStub },
+  );
+  assert.equal(result.score, 1);
+  assert.equal(seen.url, "https://llm.bankr.bot/v1/chat/completions");
+  assert.equal(seen.auth, "Bearer bk_test");
+  assert.equal(seen.body.model, "claude-haiku-5.5");
+  assert.equal("response_format" in seen.body, false);
+  const bad = (async () => new Response("no", { status: 402 })) as unknown as typeof fetch;
+  await assert.rejects(
+    classifyEvent({ symbol: "NVDAc", form: "8-K", items: [], filedAt: "2026-05-18", text: "x", openKeys: [] }, { apiKey: "k", model: "m", provider: "bankr", fetch: bad }),
+    /Bankr LLM Gateway returned 402/,
+  );
 });
