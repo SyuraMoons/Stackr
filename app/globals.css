@@ -225,6 +225,9 @@ button:focus:not(:focus-visible) {
 
 .brand {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   margin-right: var(--space-1);
   font-size: var(--text-lg);
   font-weight: 700;
@@ -2498,6 +2501,40 @@ a.tool-button {
   color: var(--color-surface-2);
 }
 
+/* The mascot over the kicker. The hero's words sit on a pale wash, so it takes the ink colours. */
+.lp-mark {
+  display: block;
+  margin-bottom: var(--space-2);
+  --mark-stone: var(--accent-deep);
+  --mark-base: var(--border);
+  --mark-candle: #2f8a57;
+  --mark-eye: var(--color-bg);
+}
+
+/* Its candle grows up out of the ruin once, after the page prints in. */
+.lp-mark .stackr-mark-candle {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: lp-grow 900ms cubic-bezier(0.2, 0.7, 0.2, 1) 900ms both;
+}
+
+@keyframes lp-grow {
+  from {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-mark .stackr-mark-candle {
+    animation: none;
+  }
+}
+
 .lp-title {
   max-width: 14ch;
   margin: 0 0 var(--space-2);
@@ -2789,6 +2826,11 @@ a.tool-button {
 
 .lp-footer p {
   margin: 0;
+}
+
+.lp-footer .stackr-mark {
+  display: block;
+  margin: 0 auto var(--space-1);
 }
 
 /* Scroll reveals. Without JavaScript, or with reduced motion, everything is simply visible. */
