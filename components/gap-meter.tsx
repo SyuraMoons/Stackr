@@ -1,5 +1,6 @@
 import { formatGap, gapProgress, gapStatus } from "@/lib/format";
 import type { DecisionRow } from "@/lib/types";
+import { StockTag } from "@/components/stock-icons";
 
 export function GapMeter({
   symbol,
@@ -15,7 +16,9 @@ export function GapMeter({
   const above = status === "Above threshold";
   return (
     <li className="meter-row">
-      <span className="meter-name">{symbol}</span>
+      <span className="meter-name">
+        <StockTag symbol={symbol} />
+      </span>
       <span
         className="meter"
         role="meter"
