@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { StockIcon, StockIconMap } from "@/lib/listing";
 
 const IconsContext = createContext<StockIconMap>({});
@@ -26,6 +26,12 @@ export function StockLogo({ symbol, size = "sm", url }: { symbol: string; size?:
   const known = useStockIcon(symbol);
   const src = url === undefined ? (known?.iconUrl ?? null) : url;
   const [failed, setFailed] = useState<string | null>(null);
+  const image = useRef<HTMLImageElement>(null);
+  // A server-rendered image can fail before React attaches onError, which would leave a broken-image icon.
+  useEffect(() => {
+    const img = image.current;
+    if (src && img && img.complete && img.naturalWidth === 0) setFailed(src);
+  }, [src]);
   if (!src || failed === src) {
     return (
       <span className={`stock-logo stock-logo-${size} stock-logo-mono`} aria-hidden="true">
@@ -35,7 +41,7 @@ export function StockLogo({ symbol, size = "sm", url }: { symbol: string; size?:
   }
   const px = size === "lg" ? 48 : size === "md" ? 32 : 20;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img className={`stock-logo stock-logo-${size}`} src={src} alt="" width={px} height={px} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(src)} />;
+  return <img ref={image} className={`stock-logo stock-logo-${size}`} src={src} alt="" width={px} height={px} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(src)} />;
 }
 
 /**

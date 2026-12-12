@@ -73,9 +73,10 @@ test("a failed read throws and is not cached", async () => {
 });
 
 test("stockIcons returns only the requested symbols, matched without regard to case", async () => {
-  const withIcon = { ...NVDA, icon_url: "https://example.test/nvda.png" };
+  const file = `${"a".repeat(64)}.png`;
+  const withIcon = { ...NVDA, icon_url: `https://metadata.coinbase.com/equity_icons/${file}` };
   const icons = await stockIcons(["nvdac"], 1_000, 0, pagedFetch([[withIcon, { symbol: "RKTc", name: "Rocket" }]]));
-  assert.deepEqual(icons, { NVDAc: { iconUrl: "https://example.test/nvda.png", name: "NVIDIA Corporation" } });
+  assert.deepEqual(icons, { NVDAc: { iconUrl: `/api/logo/${file}`, name: "NVIDIA Corporation" } });
 });
 
 test("stockIcons gives an empty map when the list fails", async () => {
