@@ -68,7 +68,8 @@ The server holds the keys that sign for the agent wallets. That is custody, and 
 - **Token policy:** a trade is refused when the token has `paused_features` set or `isAuthorized` returns false, and every swap is simulated before it's sent.
 - **Eligibility:** US persons, US territories included, are refused before any agent wallet is created (self-attestation plus an offline GeoIP check). The refusal sticks to the address, and in production wallet creation fails closed when the country is unknown.
 - **Sign-in:** SIWE through viem's `verifySiweMessage`, so smart-wallet signatures work too. It uses a single-use 5-minute nonce, a same-origin check and an HttpOnly HMAC-signed cookie.
-- **Withdrawals:** only to the wallet that signed in, whenever the agent isn't mid-trade. They need a little ETH in the agent wallet for gas.
+- **Withdrawals:** only to the wallet that signed in, whenever the agent isn't mid-trade. They need a little ETH in the agent wallet for gas. Stock comes back as its token, not as USDC, and nothing is sold. A token transfer is simulated first, so a policy block costs no gas. The panel shows each token's shares, value and contract, and can add the token to your wallet.
+- **Positions:** each stock held shows shares, average cost, price, value and profit or loss, from the recorded fills. When the log can't account for a balance, the cost shows as not known instead of a guess.
 - **Operations:**
   - A per-wallet lock, so overlapping ticks can't trade the same wallet.
   - A per-wallet pause, checked again at every signature, so it stops a run already in progress.

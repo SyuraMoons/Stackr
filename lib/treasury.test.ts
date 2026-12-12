@@ -133,7 +133,7 @@ test("gas is the sum of the fills' gas, and a paymaster-paid fill counts as noth
 test("the wire format carries strings, never bigint, and names each asset", () => {
   const ledger = [entry("deposit", 25_500_000n, "2026-05-01T00:00:00Z"), entry("withdrawal", 50_000_000n, "2026-05-02T00:00:00Z", NVDA)];
   const treasury = computeTreasury(input({ ledger, balances: { usdcRaw: 1_000_000n, tokens: [{ symbol: "NVDAc", raw: 25_000_000n, shares: "0.25" }] } }));
-  const wire = treasuryWire({ agent: "gap", address: "0xabc", network: "base", baselineNames: ["NVDAc"], treasury, ledger, fills: [], symbolByToken: { [NVDA]: "NVDAc" }, depositNote: null });
+  const wire = treasuryWire({ agent: "gap", address: "0xabc", network: "base", baselineNames: ["NVDAc"], treasury, ledger, fills: [], symbolByToken: { [NVDA]: "NVDAc" }, depositNote: null, positions: [], tokens: [{ symbol: "NVDAc", address: NVDA }] });
   assert.equal(JSON.stringify(wire).includes("bigint"), false);
   assert.equal(wire.ledger[0].amount, "25.5");
   assert.equal(wire.ledger[1].asset, "NVDAc");

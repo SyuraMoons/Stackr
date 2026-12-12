@@ -3570,3 +3570,24 @@ a.stock-tag:hover .stock-logo {
 .picker-cancel {
   justify-self: end;
 }
+
+/* Positions */
+.positions td[data-label="Last trade"] {
+  white-space: nowrap;
+}
+
+.positions-by-agent {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.positions-agent {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.sheet-sub {
+  display: block;
+  font-size: var(--text-xs);
+}

@@ -488,6 +488,8 @@ export function AgentWallet({ agent, tickMs, minGapBps }: { agent: "gap" | "rese
       onDone={afterWithdraw}
       onClose={() => setPanel(null)}
       hidden={panel !== "withdraw"}
+      positions={treasury.state === "ready" ? treasury.data.positions : []}
+      tokens={treasury.state === "ready" ? treasury.data.tokens : []}
     />
   );
 
