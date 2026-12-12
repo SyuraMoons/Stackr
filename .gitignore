@@ -1,0 +1,12 @@
+node_modules
+.next
+.next-sepolia
+data/*.sqlite
+data/*.sqlite-*
+.env
+.env.local
+*.tsbuildinfo
+contracts/out
+contracts/cache
+.env.sepolia
+data/backup/
