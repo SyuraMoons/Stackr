@@ -3,8 +3,8 @@ import { AgentWallet } from "@/components/agent-wallet";
 import { AgentHeading, UnknownAgent } from "@/components/record";
 import { RunButton } from "@/components/run-button";
 import { RequireSession } from "@/components/session";
-import { Treasury } from "@/components/treasury";
 import { findAgent } from "@/lib/agents";
+import { loadConfig } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
@@ -32,12 +32,18 @@ export default async function AgentPage({ params }: PageProps) {
   return (
     <main>
       <AgentHeading agent={agent} />
-      <div className="page-actions">
-        <RunButton agent={agent.id} runnable={agent.runnable} />
-      </div>
+      {/* A runnable agent's Start and Stop sit in its control card, after the create and fund steps. */}
+      {agent.runnable ? null : (
+        <div className="page-actions">
+          <RunButton agent={agent.id} runnable={agent.runnable} />
+        </div>
+      )}
       <RequireSession>
-        {agent.runnable ? <AgentWallet agent={agent.id} /> : null}
-        {agent.runnable ? <Treasury agent={agent.id} /> : null}
+        {agent.runnable ? (
+          <div className="agent-stack">
+            <AgentWallet agent={agent.id} tickMs={loadConfig().tickMs} minGapBps={loadConfig().minGapBps} />
+          </div>
+        ) : null}
       </RequireSession>
     </main>
   );

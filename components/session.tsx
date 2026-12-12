@@ -5,13 +5,16 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { BASE_CHAIN_ID, BASE_USDC, baseChainRequest, isBaseChainId } from "@/lib/base";
+import { BASE_CHAIN_ID, baseChainRequest, isChainId, walletChain, type ChainRequest, type WalletChain } from "@/lib/base";
+import type { NetworkId } from "@/lib/config";
 import type { AgentId } from "@/lib/agents";
 import { formatAmount, truncateAddress } from "@/lib/format";
+import { MAX_GAS_ETH_WEI, parseAmount } from "@/lib/fund";
 
 type Eip1193 = {
   request: (args: { method: string; params?: readonly unknown[] }) => Promise<unknown>;
@@ -54,9 +57,9 @@ function blankSession(address: string): Session {
   return { address, chainOk: true, usdc: null, usdcError: null };
 }
 
-function usdcLine(session: Session): { text: string; numeric: boolean } {
+function usdcLine(session: Session, chain: WalletChain): { text: string; numeric: boolean } {
   if (session.usdcError) return { text: session.usdcError, numeric: false };
-  if (!session.chainOk) return { text: "Switch this wallet to Base.", numeric: false };
+  if (!session.chainOk) return { text: `Switch this wallet to ${chain.name}.`, numeric: false };
   if (!session.usdc) return { text: "Reading the balance.", numeric: false };
   return { text: `${session.usdc} USDC`, numeric: true };
 }
@@ -94,11 +97,23 @@ async function signIn(provider: Eip1193, address: string): Promise<void> {
 
 class SignInError extends Error {}
 
-async function signOut(): Promise<void> {
+/** True when the server confirmed the login cookie is cleared. */
+async function signOut(): Promise<boolean> {
   try {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    return response.ok;
   } catch {
-    // The cookie expires on its own. The UI still signs out.
+    return false;
+  }
+}
+
+/** Asks the wallet to forget this site, so the next Connect shows the account picker. Wallets without it throw; that is fine. */
+async function revokeWalletAccess(provider: Eip1193 | null): Promise<void> {
+  if (!provider) return;
+  try {
+    await provider.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] });
+  } catch {
+    // Not supported by this wallet.
   }
 }
 
@@ -107,17 +122,18 @@ async function checksum(address: string): Promise<string> {
   return getAddress(address);
 }
 
-async function readUsdc(provider: Eip1193, account: string): Promise<string> {
+/** Reads through the wallet, so the wallet must already be on `chain`. */
+async function readUsdc(provider: Eip1193, account: string, chain: WalletChain): Promise<string> {
   const { createPublicClient, custom, erc20Abi, formatUnits, getAddress } = await import("viem");
-  const { base } = await import("viem/chains");
+  const { base, baseSepolia } = await import("viem/chains");
   const client = createPublicClient({
-    chain: base,
+    chain: chain.id === BASE_CHAIN_ID ? base : baseSepolia,
     transport: custom({
       request: (args) => provider.request(args),
     }),
   });
   const units = await client.readContract({
-    address: getAddress(BASE_USDC),
+    address: getAddress(chain.usdc),
     abi: erc20Abi,
     functionName: "balanceOf",
     args: [getAddress(account)],
@@ -125,13 +141,13 @@ async function readUsdc(provider: Eip1193, account: string): Promise<string> {
   return formatUnits(units, 6);
 }
 
-async function ensureBase(provider: Eip1193): Promise<"ok" | "rejected" | "failed"> {
+async function ensureChain(provider: Eip1193, target: ChainRequest): Promise<"ok" | "rejected" | "failed"> {
   const current = await provider.request({ method: "eth_chainId" });
-  if (isBaseChainId(current)) return "ok";
+  if (isChainId(current, Number.parseInt(target.chainId, 16))) return "ok";
   try {
     await provider.request({
       method: "wallet_switchEthereumChain",
-      params: [{ chainId: baseChainRequest.chainId }],
+      params: [{ chainId: target.chainId }],
     });
     return "ok";
   } catch (error) {
@@ -141,12 +157,138 @@ async function ensureBase(provider: Eip1193): Promise<"ok" | "rejected" | "faile
   try {
     await provider.request({
       method: "wallet_addEthereumChain",
-      params: [baseChainRequest],
+      params: [target],
     });
     return "ok";
   } catch (error) {
     if (errorCode(error) === 4001) return "rejected";
     return "failed";
+  }
+}
+
+/** What the Fund form gets back: each confirmed transfer's hash, and why it stopped if it did. */
+export type FundResult = {
+  hashes: string[];
+  /** Broadcast but not yet confirmed when the wait ended: it may still land, so do not send again blind. */
+  pending: string | null;
+  error: string | null;
+};
+
+class FundError extends Error {}
+
+/**
+ * Sends USDC, then optionally a little ETH for gas, from the connected wallet to an agent wallet.
+ * Each send re-checks the wallet's account and chain right before it, so a network switch made in the
+ * wallet mid-way can never move mainnet money from the testnet page or the other way round.
+ */
+async function sendFunds(
+  provider: Eip1193,
+  owner: string,
+  chain: WalletChain,
+  agentAddress: string,
+  usdcInput: string,
+  ethInput: string,
+  onStep: (text: string) => void,
+): Promise<FundResult> {
+  const viem = await import("viem");
+  const { base, baseSepolia } = await import("viem/chains");
+  const client = viem.createPublicClient({
+    chain: chain.id === BASE_CHAIN_ID ? base : baseSepolia,
+    transport: viem.custom({ request: (args) => provider.request(args) }),
+  });
+  const to = viem.getAddress(agentAddress);
+  const from = viem.getAddress(owner);
+  const usdcAddress = viem.getAddress(chain.usdc);
+  const hashes: string[] = [];
+  let pending: `0x${string}` | null = null;
+
+  const guard = async () => {
+    const accounts = accountList(await provider.request({ method: "eth_accounts" }));
+    if (!accounts.some((account) => sameAddress(account, from))) {
+      throw new FundError("The wallet is not on the signed-in account. Switch back to it and try again.");
+    }
+    const current = await provider.request({ method: "eth_chainId" });
+    if (!isChainId(current, chain.id)) throw new FundError(`The wallet left ${chain.name}. Nothing more was sent.`);
+  };
+
+  const confirm = async (hash: `0x${string}`, what: string) => {
+    pending = hash;
+    onStep(`Waiting for the ${what} to confirm.`);
+    const receipt = await client.waitForTransactionReceipt({ hash, timeout: 180_000 });
+    pending = null;
+    if (receipt.status !== "success") throw new FundError(`The ${what} failed on chain. Nothing was moved by it.`);
+    hashes.push(hash);
+  };
+
+  try {
+    const switched = await ensureChain(provider, chain.request);
+    if (switched !== "ok") {
+      return { hashes, pending, error: switched === "rejected" ? "The network switch was declined." : `Switch this wallet to ${chain.name}.` };
+    }
+    await guard();
+
+    const usdcBalance = await client.readContract({ address: usdcAddress, abi: viem.erc20Abi, functionName: "balanceOf", args: [from] });
+    const usdc = parseAmount(usdcInput, 6, {
+      label: "USDC",
+      optional: true,
+      max: usdcBalance,
+      maxText: `Your wallet holds ${viem.formatUnits(usdcBalance, 6)} USDC on ${chain.name}.`,
+    });
+    if (!usdc.ok) return { hashes, pending, error: usdc.error };
+    const ethBalance = await client.getBalance({ address: from });
+    const eth = parseAmount(ethInput, 18, {
+      label: "ETH",
+      optional: true,
+      max: MAX_GAS_ETH_WEI < ethBalance ? MAX_GAS_ETH_WEI : ethBalance,
+      maxText:
+        ethBalance < MAX_GAS_ETH_WEI
+          ? `Your wallet holds ${viem.formatEther(ethBalance)} ETH on ${chain.name}.`
+          : "Send at most 0.01 ETH for gas.",
+    });
+    if (!eth.ok) return { hashes, pending, error: eth.error };
+    if (usdc.units === 0n && eth.units === 0n) return { hashes, pending, error: "Enter USDC, ETH for gas, or both." };
+
+    if (usdc.units > 0n) {
+      onStep(`Approve the ${viem.formatUnits(usdc.units, 6)} USDC transfer in your wallet.`);
+      await guard();
+      const usdcHash = (await provider.request({
+        method: "eth_sendTransaction",
+        params: [
+          {
+            from,
+            to: usdcAddress,
+            data: viem.encodeFunctionData({ abi: viem.erc20Abi, functionName: "transfer", args: [to, usdc.units] }),
+          },
+        ],
+      })) as `0x${string}`;
+      await confirm(usdcHash, "USDC transfer");
+    }
+
+    if (eth.units > 0n) {
+      onStep(`Approve the ${viem.formatEther(eth.units)} ETH gas transfer in your wallet.`);
+      await guard();
+      const ethHash = (await provider.request({
+        method: "eth_sendTransaction",
+        params: [{ from, to, value: viem.numberToHex(eth.units) }],
+      })) as `0x${string}`;
+      await confirm(ethHash, "gas transfer");
+    }
+    return { hashes, pending, error: null };
+  } catch (error) {
+    // A hash means the transfer was broadcast: it may still confirm, so sending again could pay twice.
+    // `pending` is set inside `confirm`, which TypeScript cannot see from here.
+    const inflight = pending as `0x${string}` | null;
+    if (inflight) {
+      return {
+        hashes,
+        pending: inflight,
+        error: `Sent, but not confirmed yet (tx ${inflight.slice(0, 10)}…). Check it on the explorer before sending again.`,
+      };
+    }
+    if (error instanceof FundError) return { hashes, pending, error: error.message };
+    if (errorCode(error) === 4001) return { hashes, pending, error: "Declined in the wallet. Nothing more was sent." };
+    console.error("fund failed", error);
+    return { hashes, pending, error: "The wallet could not send it. Check the wallet and try again." };
   }
 }
 
@@ -173,12 +315,16 @@ export type SessionValue = {
   note: string | null;
   /** The result of the last Run, and which agent it belongs to, so it shows under that agent only. */
   runNote: { agent: AgentId; text: string } | null;
-  /** True when the wallet is on a chain other than Base. */
+  /** True when the wallet is on a chain other than this server's: Base on mainnet, Base Sepolia on testnet. */
   wrongChain: boolean;
+  /** "Base" or "Base Sepolia": the chain the wallet should be on for this server. */
+  chainName: string;
   connect: () => Promise<void>;
-  disconnect: () => void;
+  disconnect: () => Promise<void>;
   /** Runs this agent once now, on the server, against the signed-in owner's agent wallet. */
   run: (agent: AgentId) => Promise<void>;
+  /** Sends USDC (and optional ETH for gas) from the connected wallet to an agent wallet, after the wallet approves. */
+  fund: (agentAddress: string, usdc: string, eth: string, onStep: (text: string) => void) => Promise<FundResult>;
 };
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -216,11 +362,15 @@ export function RequireSession({ children }: { children: ReactNode }) {
 
 export function SessionProvider({
   initialAddress,
+  network,
   children,
 }: {
   initialAddress: string | null;
+  /** This server's network. Sign-in is always on Base; the balance is read on this network. */
+  network: NetworkId;
   children: ReactNode;
 }) {
+  const chain = useMemo(() => walletChain(network), [network]);
   const [session, setSession] = useState<Session | null>(() =>
     initialAddress ? blankSession(initialAddress) : null,
   );
@@ -247,7 +397,7 @@ export function SessionProvider({
       );
       return;
     }
-    void readUsdc(provider, nextAddress)
+    void readUsdc(provider, nextAddress, chain)
       .then((raw) => {
         if (ticket !== generation.current) return;
         const formatted = formatAmount(raw);
@@ -270,7 +420,7 @@ export function SessionProvider({
             : current,
         );
       });
-  }, []);
+  }, [chain]);
 
   const openSession = useCallback(
     (nextAddress: string, chainOk: boolean) => {
@@ -308,7 +458,7 @@ export function SessionProvider({
           }
           const chainId = await provider.request({ method: "eth_chainId" });
           if (cancelled) return;
-          applyBalance(expected, isBaseChainId(chainId));
+          applyBalance(expected, isChainId(chainId, chain.id));
         })
         .catch(() => {
           if (!cancelled) notConnected("Could not reach the wallet.");
@@ -322,7 +472,7 @@ export function SessionProvider({
       generation.current += 1;
       window.removeEventListener("ethereum#initialized", verify);
     };
-  }, [initialAddress, applyBalance]);
+  }, [initialAddress, applyBalance, chain.id]);
 
   useEffect(() => {
     if (!address) return;
@@ -344,7 +494,7 @@ export function SessionProvider({
         if (!currentProvider) return;
         void currentProvider
           .request({ method: "eth_chainId" })
-          .then((chainId) => applyBalance(address, isBaseChainId(chainId)))
+          .then((chainId) => applyBalance(address, isChainId(chainId, chain.id)))
           .catch(() => setNote("Could not read the wallet."));
         return;
       }
@@ -356,7 +506,7 @@ export function SessionProvider({
     };
 
     const onChain = (value: unknown) => {
-      applyBalance(address, isBaseChainId(value));
+      applyBalance(address, isChainId(value, chain.id));
     };
 
     provider.on("accountsChanged", onAccounts);
@@ -365,7 +515,7 @@ export function SessionProvider({
       provider.removeListener?.("accountsChanged", onAccounts);
       provider.removeListener?.("chainChanged", onChain);
     };
-  }, [address, applyBalance]);
+  }, [address, applyBalance, chain.id]);
 
   async function connect() {
     setNote(null);
@@ -382,13 +532,16 @@ export function SessionProvider({
         return;
       }
       const nextAddress = await checksum(accounts[0]);
-      const chain = await ensureBase(provider);
-      if (chain !== "ok") {
-        setNote(chain === "rejected" ? "The wallet was not accepted." : "Switch this wallet to Base to sign in.");
+      // Sign-in is on Base on both servers, so smart-wallet signatures verify the same way.
+      const onBase = await ensureChain(provider, baseChainRequest);
+      if (onBase !== "ok") {
+        setNote(onBase === "rejected" ? "The wallet was not accepted." : "Switch this wallet to Base to sign in.");
         return;
       }
       await signIn(provider, nextAddress);
-      openSession(nextAddress, true);
+      // On testnet the balance lives on Base Sepolia. Declining the switch keeps the sign-in; the nav then asks to switch.
+      const onWalletChain = chain.id === BASE_CHAIN_ID ? "ok" : await ensureChain(provider, chain.request).catch(() => "failed" as const);
+      openSession(nextAddress, onWalletChain === "ok");
     } catch (error) {
       if (errorCode(error) === 4001) setNote("The wallet was not accepted.");
       else if (error instanceof SignInError) setNote(error.message);
@@ -418,15 +571,31 @@ export function SessionProvider({
     }
   }
 
-  function disconnect() {
+  async function fund(agentAddress: string, usdc: string, eth: string, onStep: (text: string) => void): Promise<FundResult> {
+    if (!session) return { hashes: [], pending: null, error: "Sign in first." };
+    const provider = ethereumProvider();
+    if (!provider) return { hashes: [], pending: null, error: "No wallet found in this browser." };
+    const result = await sendFunds(provider, session.address, chain, agentAddress, usdc, eth, onStep);
+    const current = await provider.request({ method: "eth_chainId" }).catch(() => null);
+    applyBalance(session.address, isChainId(current, chain.id));
+    return result;
+  }
+
+  async function disconnect() {
     generation.current += 1;
     setSession(null);
     setNote(null);
     setRunNote(null);
-    void signOut();
+    setBusy(true);
+    try {
+      const [cleared] = await Promise.all([signOut(), revokeWalletAccess(ethereumProvider())]);
+      if (!cleared) setNote("Could not sign out on the server. Reload the page and disconnect again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const balance = session ? usdcLine(session) : null;
+  const balance = session ? usdcLine(session, chain) : null;
   const value: SessionValue = {
     session,
     balance,
@@ -434,9 +603,11 @@ export function SessionProvider({
     note,
     runNote,
     wrongChain: session ? !session.chainOk : false,
+    chainName: chain.name,
     connect,
     disconnect,
     run,
+    fund,
   };
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

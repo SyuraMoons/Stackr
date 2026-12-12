@@ -6,7 +6,7 @@ The page is a dark trading dashboard for two agents on tokenized stocks. This fi
 
 A visitor connects a Base wallet and signs in. Each agent has a card. From the card the visitor creates their own agent wallet, funds it with USDC, presses Run, and withdraws. Each agent wallet is a separate treasury: USDC, stocks held as shares, decisions, hashes, and the result against holding. A second visitor sees only their own agent wallets.
 
-The home page is visible before a wallet connects: stat row, both agent cards, markets, and the worker log. The treasuries stay hidden until the visitor signs in.
+`/` is the landing page (`app/page.tsx`, `components/landing/`); the hero image is `public/landing/`. The dashboard is `/dashboard`, visible before a wallet connects: stat row, both agent cards, markets, and the worker log. The treasuries stay hidden until the visitor signs in.
 
 ## Rules that do not get waived
 
@@ -27,43 +27,47 @@ Dark by default. Measured on the surfaces they sit on:
 
 | Token | Hex | Job | On `--surface` |
 |---|---|---|---|
-| `--bg` | `#0b0d10` | Page | |
-| `--surface` | `#12151a` | Cards, nav | |
-| `--surface-2` | `#181c22` | Table header, hover, meter track | |
-| `--border` | `#262b33` | Decorative edges | |
-| `--border-strong` | `#5b6471` | Controls, meaningful edges | 3.05 |
-| `--text` | `#e6e8eb` | Body | 14.9 |
-| `--text-soft` | `#9aa3ae` | Labels, notes | 7.16 |
-| `--buy` | `#3fb950` | Buy, Live, Above threshold | 7.20 |
-| `--sell` | `#f85149` | Sell | 5.46 |
-| `--warn` | `#d29922` | Not wired, Wrong network, Stale | 7.25 |
-| `--accent` | `#4c8dff` | Primary button, focus | 5.72 |
+| `--bg` | `#0d1119` | Page (ink) | |
+| `--surface` | `#151b26` | Cards, nav | |
+| `--surface-2` | `#1c2330` | Table header, hover, meter track | |
+| `--border` | `#2a3342` | Decorative edges | |
+| `--border-strong` | `#66718a` | Controls, meaningful edges | 3.53 |
+| `--text` | `#e9ecf2` | Body (paper) | 14.59 |
+| `--text-soft` | `#a3acbd` | Labels, notes | 7.56 |
+| `--buy` | `#7bd8a0` | Buy, Live, Above threshold | 10.00 |
+| `--sell` | `#f09090` | Sell | 7.48 |
+| `--warn` | `#e6bd6a` | Not wired, Wrong network, Stale | 9.74 |
+| `--accent` | `#c9d4e8` | Primary button, focus (mist blue) | 11.56 |
 
-Dark text (`--on-accent`) on the accent button is 6.08. Add a new pair only after measuring it on every surface it can sit on.
+Ink (`--on-accent`) on the accent button is 12.66. Add a new pair only after measuring it on every surface it can sit on.
 
 Radius: `--radius` 10px on cards, `--radius-sm` 6px on buttons, pills for chips and badges. No shadows. Depth is a surface step plus a 1px border.
 
 ## Type
 
-Geist for the interface, Geist Mono for numbers, addresses, and hashes, both through `next/font/google`. Sizes: 13, 14, 16, 20, 28px. Small uppercase labels are allowed on stat tiles and table headers.
+Instrument Serif (`--font-display`) for `h1` and the landing headings. Geist for the interface, Geist Mono for numbers, addresses, and hashes, both through `next/font/google`. Sizes: 13, 14, 16, 20, 28px. Small uppercase labels are allowed on stat tiles and table headers.
 
 ## Layout
 
 ```
-Nav (sticky)   Stackr | Dashboard Agents Markets | status chips | wallet
+Landing        `/`: halftone hero, live strip, two agents, five steps, money promises, Get started -> /agents
+Nav (sticky)   Stackr | Dashboard (/dashboard) Agents Markets | status chips | wallet
 Dashboard      title
                connect banner (only without a session)
                stat row: USDC | Decisions logged | Last tick | Next tick
                Agents: Gap agent card, Research agent card
                Markets table: symbol, published, pool, gap, status
                Recent activity: worker log, last 10
+/markets       title, US market open/closed line, "Traded by the agents" cards,
+               All tokenized stocks board (Coinbase's full list: filter tiles, search, sort, 25/50/100 rows,
+               numbered pages), price checks
 /agents/[id]   breadcrumbs, heading, Run, the book (gated)
-/stocks/[sym]  breadcrumbs, heading, market row, both books (gated)
+/stocks/[sym]  breadcrumbs, heading, TradingView-style chart (lightweight-charts: daily candles + volume, live published vs pool, trade arrows) beside a live pool order book (5s refresh), market row, both books (gated)
 ```
 
 Below 768px the nav links fold behind a Menu button and tables stack as rows. At 1100px the two books sit side by side on the stock page.
 
-Components: `NavBar` (`components/nav.tsx`), `StatRow` (`components/stats.tsx`), `AgentCard` (`components/agents.tsx`), `GapMeter` (`components/gap-meter.tsx`), `MarketTable` and the books (`components/record.tsx`), `ActivityList` (`components/activity.tsx`). Wallet state lives in `SessionProvider` (`components/session.tsx`), mounted in `app/layout.tsx`. `RequireSession` gates the books.
+Components: `NavBar` (`components/nav.tsx`), `StatRow` (`components/stats.tsx`), `AgentCard` (`components/agents.tsx`), `GapMeter` (`components/gap-meter.tsx`), `MarketTable` and the books (`components/record.tsx`), `ActivityList` (`components/activity.tsx`), `StockBoard` (`components/stock-board.tsx`; data from `lib/listing.ts`, filter/sort/page logic in `lib/board.ts`). Wallet state lives in `SessionProvider` (`components/session.tsx`), mounted in `app/layout.tsx`. `RequireSession` gates the books. Wherever a stock is named, use `StockTag` (logo + symbol, optional company name and link) or `StockLogo` from `components/stock-icons.tsx`, never a bare symbol; logos for the watchlist come from `stockIcons()` in `lib/listing.ts` via `StockIconsProvider` in `app/layout.tsx`, and fall back to a two-letter tile.
 
 ## States
 

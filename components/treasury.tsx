@@ -1,21 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { SessionHistory } from "@/components/history";
+import { Pager, ScrollBox, useLocalPages } from "@/components/pager";
 import { GapBook, ResearchBook, TxLink } from "@/components/record";
-import { formatPercent, formatTime, formatUsd } from "@/lib/format";
+import { onWalletChange } from "@/components/wallet-events";
+import { formatTime } from "@/lib/format";
 import type { DecisionRow, ResearchRow } from "@/lib/types";
 import type { TreasuryWire } from "@/lib/treasury";
 
-type TreasuryResponse = TreasuryWire & { decisions: DecisionRow[]; reports: Record<string, ResearchRow> };
+export type TreasuryResponse = TreasuryWire & { decisions: DecisionRow[]; reports: Record<string, ResearchRow> };
 
-type View =
+export type TreasuryView =
   | { state: "loading" }
   | { state: "none" }
   | { state: "ready"; data: TreasuryResponse }
   | { state: "error"; message: string };
 
-function useTreasury(agent: "gap" | "research") {
-  const [view, setView] = useState<View>({ state: "loading" });
+/** One agent wallet's treasury. Rereads when its money moves, and each minute for the worker's trades. */
+export function useTreasury(agent: "gap" | "research", enabled = true) {
+  const [view, setView] = useState<TreasuryView>({ state: "loading" });
   const load = useCallback(async () => {
     try {
       const response = await fetch(`/api/wallets/${agent}/treasury`, { cache: "no-store" });
@@ -30,127 +34,153 @@ function useTreasury(agent: "gap" | "research") {
     }
   }, [agent]);
   useEffect(() => {
+    if (!enabled) return;
     void load();
-  }, [load]);
+    const stop = onWalletChange(agent, () => void load());
+    const timer = setInterval(() => void load(), 60_000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
+  }, [agent, enabled, load]);
   return { view, load };
 }
 
-function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
+/** Profit on the money put in: value now plus what was taken out, minus what was put in. Null when it cannot be known. */
+export function profitOf(summary: TreasuryResponse["summary"]): { amount: number; pct: number } | null {
+  if (summary.valueNow === null || summary.withdrawn === null || !summary.depositsPriced || !(summary.deposited > 0)) return null;
+  const amount = summary.valueNow + summary.withdrawn - summary.deposited;
+  return { amount, pct: amount / summary.deposited };
+}
+
+export const trimmed = (value: string) => (value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value);
+
+/** Deposits and withdrawals, newest first. */
+function MoneyLedger({ data }: { data: TreasuryResponse }) {
+  if (data.ledger.length === 0) return <p className="soft">No deposits or withdrawals yet.</p>;
   return (
-    <div className="stat-tile">
-      <dt>{label}</dt>
-      <dd className="num">{value}</dd>
-      {note ? <p className="soft">{note}</p> : null}
-    </div>
+    <table className="ledger">
+      <thead>
+        <tr>
+          <th scope="col">When</th>
+          <th scope="col">Type</th>
+          <th scope="col" className="num">Amount</th>
+          <th scope="col">Transaction</th>
+        </tr>
+      </thead>
+      <tbody>
+        {data.ledger.map((entry) => (
+          <tr key={entry.id}>
+            <td data-label="When">{formatTime(entry.recordedAt)}</td>
+            <td data-label="Type">{entry.kind === "deposit" ? "Deposit" : "Withdraw"}</td>
+            <td data-label="Amount" className="num">
+              {trimmed(entry.amount)} {entry.asset}
+            </td>
+            <td data-label="Transaction">
+              <TxLink hash={entry.txHash} network={data.network} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
-const trimmed = (value: string) => (value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value);
-
-/** One agent wallet's treasury: money in and out, shares held, the result against holding, every decision. */
-export function Treasury({ agent }: { agent: "gap" | "research" }) {
-  const { view, load } = useTreasury(agent);
-
-  if (view.state === "loading") {
-    return (
-      <section className="section" aria-label="Treasury">
-        <p className="soft" role="status">Reading the treasury.</p>
-      </section>
-    );
-  }
-  if (view.state === "none") return null; // The wallet card above already offers to create one.
-  if (view.state === "error") {
-    return (
-      <section className="section" aria-label="Treasury">
-        <p role="alert">{view.message}</p>
-        <button type="button" className="action" onClick={() => void load()}>Try again</button>
-      </section>
-    );
-  }
-
-  const { data } = view;
-  const { summary } = data;
-  const heldText =
-    summary.held.length === 0
-      ? "No shares held"
-      : summary.held.map((token) => `${trimmed(token.shares)} ${token.symbol}`).join(", ");
-  const heldNote = summary.held.some((token) => token.value === null) ? "A held name has no published value yet." : undefined;
-  const vsHold =
-    summary.vsHold === null
-      ? "Not shown"
-      : `${summary.vsHold > 0 ? "+" : ""}${formatUsd(summary.vsHold)}${summary.vsHoldPct === null ? "" : ` (${formatPercent(summary.vsHoldPct)})`}`;
-
+/** History in two tabs: what the agent decided, session by session, and the money that moved in and out. */
+export function AgentHistory({ agent, treasury }: { agent: "gap" | "research"; treasury: TreasuryView }) {
+  const [tab, setTab] = useState<"decisions" | "money">("decisions");
   return (
-    <section className="section" aria-labelledby="treasury-heading">
-      <h2 id="treasury-heading">Treasury</h2>
-      <dl className="stat-row" aria-label="Treasury summary">
-        <Tile label="USDC in" value={`${trimmed(summary.usdcIn)} USDC`} />
-        <Tile label="USDC out" value={`${trimmed(summary.usdcOut)} USDC`} />
-        <Tile label="USDC now" value={`${trimmed(summary.usdcNow)} USDC`} />
-        <Tile label="Shares held" value={heldText} note={heldNote} />
-        <Tile label="Value now" value={formatUsd(summary.valueNow) ?? "Not shown"} note="At the latest published value" />
-        <Tile label="Result vs holding" value={vsHold} />
-      </dl>
-      <p>{summary.sentence}</p>
-      <p className="soft">
-        Holding means each deposit put into {data.baselineNames.length === 0 ? "the same names" : data.baselineNames.join(", ")} on the day it
-        arrived{data.baselineNames.length > 1 ? ", in equal parts" : ""}. Withdrawals are counted at the value they left. Gas paid on swaps: {trimmed(summary.gasEth)} ETH.
-      </p>
-      {data.depositNote ? <p className="soft" role="status">{data.depositNote}</p> : null}
-
-      <h3>Money in and out</h3>
-      {data.ledger.length === 0 ? (
-        <p className="soft">No deposits or withdrawals yet.</p>
+    <section className="panel" aria-labelledby={`history-heading-${agent}`}>
+      <div className="panel-head">
+        <h2 id={`history-heading-${agent}`}>History</h2>
+        <div className="segmented" role="group" aria-label="Show">
+          <button
+            type="button"
+            className={tab === "decisions" ? "seg-on" : ""}
+            aria-pressed={tab === "decisions"}
+            onClick={() => setTab("decisions")}
+          >
+            Decisions
+          </button>
+          <button
+            type="button"
+            className={tab === "money" ? "seg-on" : ""}
+            aria-pressed={tab === "money"}
+            onClick={() => setTab("money")}
+          >
+            Deposits &amp; withdrawals
+          </button>
+        </div>
+      </div>
+      {tab === "decisions" ? (
+        <SessionHistory agent={agent} />
+      ) : treasury.state === "ready" ? (
+        <>
+          {treasury.data.depositNote ? (
+            <p className="soft" role="status">
+              {treasury.data.depositNote}
+            </p>
+          ) : null}
+          <MoneyLedger data={treasury.data} />
+          <p className="soft">Gas paid on trades: {trimmed(treasury.data.summary.gasEth)} ETH.</p>
+        </>
+      ) : treasury.state === "error" ? (
+        <p role="alert">{treasury.message}</p>
       ) : (
-        <table className="ledger">
-          <thead>
-            <tr>
-              <th scope="col">When</th>
-              <th scope="col">Type</th>
-              <th scope="col" className="num">Amount</th>
-              <th scope="col">Transaction</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.ledger.map((entry) => (
-              <tr key={entry.id}>
-                <td data-label="When">{formatTime(entry.recordedAt)}</td>
-                <td data-label="Type">{entry.kind === "deposit" ? "Deposit" : "Withdraw"}</td>
-                <td data-label="Amount" className="num">{trimmed(entry.amount)} {entry.asset}</td>
-                <td data-label="Transaction"><TxLink hash={entry.txHash} network={data.network} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <p className="soft" role="status">
+          Reading deposits and withdrawals.
+        </p>
       )}
-
-      <Books data={data} agent={agent} />
     </section>
   );
 }
 
-function Books({ data, agent, symbol }: { data: TreasuryResponse; agent: "gap" | "research"; symbol?: string }) {
-  const rows = symbol ? data.decisions.filter((row) => row.symbol === symbol) : data.decisions;
-  return agent === "gap" ? (
-    <GapBook rows={rows} showStock={!symbol} network={data.network} empty="No decisions yet. Press Run." />
-  ) : (
-    <ResearchBook rows={rows} reports={data.reports} showStock={!symbol} network={data.network} empty="No decisions yet. Press Run." />
+const AGENT_TITLE = { gap: "Gap agent", research: "Research agent" } as const;
+
+/** One agent's decisions on one stock, a page at a time in its own scroll box. */
+function Books({ data, agent, symbol }: { data: TreasuryResponse | null; agent: "gap" | "research"; symbol: string; note?: string }) {
+  const rows = data ? data.decisions.filter((row) => row.symbol === symbol) : [];
+  const { shown, meta, go, box } = useLocalPages(rows, 20);
+  return (
+    <section className="panel" aria-labelledby={`book-${agent}`}>
+      <div className="panel-head">
+        <h2 id={`book-${agent}`}>{AGENT_TITLE[agent]}</h2>
+        <p className="soft">{rows.length === 0 ? "No decisions on this stock yet" : `${rows.length} decision${rows.length === 1 ? "" : "s"}`}</p>
+      </div>
+      {rows.length > 0 && data ? (
+        <>
+          <ScrollBox boxRef={box} label={`${AGENT_TITLE[agent]} decisions on ${symbol}, page ${meta.page} of ${meta.pages}`}>
+            {agent === "gap" ? (
+              <GapBook bare rows={shown} showStock={false} network={data.network} empty="" />
+            ) : (
+              <ResearchBook bare rows={shown} reports={data.reports} showStock={false} network={data.network} empty="" />
+            )}
+          </ScrollBox>
+          <Pager meta={meta} count={shown.length} onGo={go} label={`${AGENT_TITLE[agent]} pages`} />
+        </>
+      ) : null}
+    </section>
   );
 }
 
-/** Only the decision books of one agent wallet, optionally for one stock. For the stock page. */
+/** One agent wallet's decisions on one stock, for the stock page. */
 export function AgentBook({ agent, symbol }: { agent: "gap" | "research"; symbol: string }) {
   const { view } = useTreasury(agent);
   if (view.state === "ready") return <Books data={view.data} agent={agent} symbol={symbol} />;
   const note =
     view.state === "loading"
-      ? "Reading the book."
+      ? "Reading decisions."
       : view.state === "none"
-        ? `No ${agent} agent wallet yet. Create one on the agent's page.`
+        ? "No agent wallet yet. Set one up on the agent's page."
         : view.message;
-  return agent === "gap" ? (
-    <GapBook rows={[]} showStock={false} empty={note} />
-  ) : (
-    <ResearchBook rows={[]} reports={{}} showStock={false} empty={note} />
+  return (
+    <section className="panel" aria-labelledby={`book-${agent}`}>
+      <div className="panel-head">
+        <h2 id={`book-${agent}`}>{AGENT_TITLE[agent]}</h2>
+      </div>
+      <p className="soft" role={view.state === "error" ? "alert" : "status"}>
+        {note}
+      </p>
+    </section>
   );
 }
