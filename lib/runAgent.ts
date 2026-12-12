@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getAddress, parseUnits, type Address, type Hex } from "viem";
 import type { WalletBalances } from "./balances";
 import type { Config } from "./config";
-import { insertDecision, insertFill, settleDecision, tryLockWallet, unlockWallet } from "./db";
+import { fillsForWallet, insertDecision, insertFill, settleDecision, tryLockWallet, unlockWallet } from "./db";
 import type { GuardContext, GuardTx } from "./guard";
 import { guardContextFor } from "./guardContext";
 import { errorText, evaluate, rowFor, type MarketSnapshot } from "./market";
@@ -155,6 +155,19 @@ export async function executeDecision(args: {
   }
 }
 
+/**
+ * Net USDC this wallet put into `symbol` through its recorded fills: buys minus sells, never below zero.
+ * Over the whole history, so a realized loss stays counted after the tokens are gone and keeps that room closed.
+ */
+export function costBasis(databasePath: string, walletId: number, symbol: string): bigint {
+  let net = 0n;
+  for (const fill of fillsForWallet(databasePath, walletId)) {
+    if (fill.symbol !== symbol) continue;
+    net += fill.side === "buy" ? fill.usdcAmount : -fill.usdcAmount;
+  }
+  return net > 0n ? net : 0n;
+}
+
 /** The pool price and pool address of each watched symbol, as the guard wants them. */
 export function priceMaps(market: MarketSnapshot[]) {
   return {
@@ -177,6 +190,7 @@ export async function runAgent(wallet: AgentWalletRow, market: MarketSnapshot[],
     if (isUnfunded(balances)) return { status: "unfunded" };
 
     const capUsdc = parseUnits(String(config.maxTradeUsd), USDC_DECIMALS);
+    const maxPositionUsdc = parseUnits(String(config.maxPositionUsd), USDC_DECIMALS);
     const { prices, pools } = priceMaps(market);
     const outcomes: RunOutcome[] = [];
 
@@ -185,6 +199,7 @@ export async function runAgent(wallet: AgentWalletRow, market: MarketSnapshot[],
       const held = balances.tokens.find((candidate) => candidate.symbol === snapshot.symbol);
       const recordedAt = new Date().toISOString();
       const who = { owner: wallet.owner, agentWallet: wallet.address };
+      const costBasisUsdc = costBasis(config.databasePath, wallet.id, snapshot.symbol);
 
       const evaluation =
         token && held
@@ -193,6 +208,8 @@ export async function runAgent(wallet: AgentWalletRow, market: MarketSnapshot[],
               tokenRaw: BigInt(held.raw),
               tokenDecimals: token.decimals,
               capUsdc,
+              maxPositionUsdc,
+              costBasisUsdc,
             })
           : { ...evaluate(snapshot), kind: "refuse" as const, amountIn: null, reason: `${snapshot.symbol} is not tradable on this network.` };
 

@@ -19,6 +19,10 @@ const ETH_GAS_RESERVE = 20_000_000_000_000n;
 /** The wallet lock is shared with the worker and the Run route, which are other processes. */
 const LOCK_TTL_MS = 2 * 60 * 1000;
 
+function needsGas(agentWallet: Address): string {
+  return `This agent wallet has too little ETH to pay gas. Send about 0.0001 ETH on Base to ${agentWallet}, then withdraw again. Nothing was sent.`;
+}
+
 /**
  * Sends one asset out of an agent wallet to the signed-in owner. The destination is never read from
  * the request: it is the session address, and the guard refuses anything else.
@@ -70,6 +74,7 @@ export async function POST(request: Request, { params }: Params) {
     }
     if (amount <= 0n) return jsonError(400, "Nothing to withdraw.");
     if (amount > held) return jsonError(400, "The wallet holds less than that.");
+    if (BigInt(balances.eth.raw) === 0n) return jsonError(400, needsGas(agentWallet));
 
     const tokenAddress: Address | null = isEth ? null : stock ? stock.address : info.usdc;
     const tx: GuardTx = tokenAddress
@@ -98,6 +103,10 @@ export async function POST(request: Request, { params }: Params) {
     return jsonOk({ txHash: hash, asset: body.asset, amount: amount.toString(), to: owner });
   } catch (error) {
     if (error instanceof GuardRefusal) return jsonError(403, error.message);
+    // Coinbase refuses before broadcasting, so nothing was sent and nothing moved.
+    if (error instanceof Error && /insufficient balance/i.test(error.message)) {
+      return jsonError(400, needsGas(agentWallet));
+    }
     console.error("withdraw failed", error);
     return jsonError(502, "The withdrawal could not be sent. Nothing was recorded.");
   } finally {

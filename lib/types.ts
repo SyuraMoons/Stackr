@@ -33,6 +33,8 @@ export type AgentWalletRow = {
   createdAt: string;
   /** Last block whose USDC transfers were scanned for deposits. Null until the first scan. */
   scannedBlock: number | null;
+  /** When the owner paused this agent. Null while it may trade. Withdrawals and deposits work either way. */
+  pausedAt: string | null;
 };
 
 export type LedgerRow = {

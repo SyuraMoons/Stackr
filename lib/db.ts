@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentId, AgentWalletRow, DecisionRow, FillRow, GateResult, LedgerRow, ResearchRow } from "./types";
 
 export type NewDecision = Omit<DecisionRow, "id">;
-export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt" | "scannedBlock"> & { createdAt?: string; scannedBlock?: number | null };
+export type NewAgentWallet = Omit<AgentWalletRow, "id" | "createdAt" | "scannedBlock" | "pausedAt"> & { createdAt?: string; scannedBlock?: number | null };
 export type NewLedgerEntry = Omit<LedgerRow, "id" | "token"> & { token?: string | null };
 export type NewFill = Omit<FillRow, "id">;
 
@@ -110,6 +110,18 @@ export function openDatabase(path: string): DatabaseSync {
     (database.prepare("PRAGMA table_info(agent_wallets)").all() as { name: string }[]).map((column) => column.name),
   );
   if (!walletColumns.has("scanned_block")) database.exec("ALTER TABLE agent_wallets ADD COLUMN scanned_block INTEGER");
+  // Set while the owner has paused this agent. Existing wallets start unpaused.
+  if (!walletColumns.has("paused_at")) database.exec("ALTER TABLE agent_wallets ADD COLUMN paused_at TEXT DEFAULT NULL");
+  // Every pause and resume, so the history can be split into sessions. Only real changes of state are kept.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS wallet_pause_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      wallet_id INTEGER NOT NULL REFERENCES agent_wallets (id),
+      kind TEXT NOT NULL CHECK (kind IN ('pause', 'resume')),
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS wallet_pause_events_wallet ON wallet_pause_events (wallet_id, at);
+  `);
 
   database.exec(`
     CREATE TABLE IF NOT EXISTS research_reports (
@@ -260,6 +272,42 @@ export function decisionsForWallet(path: string, agentWallet: string, limit: num
   return rows.map(toDecision);
 }
 
+/** One page of a wallet's decisions, newest first. */
+export function decisionsPageForWallet(path: string, agentWallet: string, limit: number, offset: number): DecisionRow[] {
+  const rows = openDatabase(path)
+    .prepare(
+      `SELECT ${decisionColumns}
+       FROM decisions
+       WHERE agent_wallet = ?
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(agentWallet.toLowerCase(), limit, offset) as StoredDecision[];
+  return rows.map(toDecision);
+}
+
+/** When each of a wallet's decisions was recorded, oldest first. Enough to count decisions per session. */
+export function decisionTimesForWallet(path: string, agentWallet: string): string[] {
+  const rows = openDatabase(path)
+    .prepare("SELECT recorded_at FROM decisions WHERE agent_wallet = ? ORDER BY id")
+    .all(agentWallet.toLowerCase()) as { recorded_at: string }[];
+  return rows.map((row) => row.recorded_at);
+}
+
+/** The newest decisions made by agent wallets, leaving out the shared market check that has no wallet. */
+export function latestAgentDecisions(path: string, limit = 10): DecisionRow[] {
+  const rows = openDatabase(path)
+    .prepare(
+      `SELECT ${decisionColumns}
+       FROM decisions
+       WHERE agent_wallet IS NOT NULL
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(limit) as StoredDecision[];
+  return rows.map(toDecision);
+}
+
 type StoredDecision = {
   id: number;
   recorded_at: string;
@@ -366,6 +414,7 @@ type StoredWallet = {
   network: string;
   created_at: string;
   scanned_block: number | null;
+  paused_at: string | null;
 };
 
 function toWallet(row: StoredWallet): AgentWalletRow {
@@ -378,24 +427,31 @@ function toWallet(row: StoredWallet): AgentWalletRow {
     network: row.network,
     createdAt: row.created_at,
     scannedBlock: row.scanned_block,
+    pausedAt: row.paused_at ?? null,
   };
 }
 
-/** Adds the wallet, or returns the one already stored for this owner, agent, and network. */
+/**
+ * Adds the wallet, or returns the one already stored for this owner, agent, and network. A new wallet
+ * is stored paused: the worker trades it only after its owner presses Start, never just because money
+ * arrived in it.
+ */
 export function insertAgentWallet(path: string, wallet: NewAgentWallet): AgentWalletRow {
   const db = openDatabase(path);
   const owner = wallet.owner.toLowerCase();
+  const createdAt = wallet.createdAt ?? new Date().toISOString();
   db.prepare(
-    `INSERT OR IGNORE INTO agent_wallets (owner, agent, address, cdp_name, network, created_at, scanned_block)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO agent_wallets (owner, agent, address, cdp_name, network, created_at, scanned_block, paused_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     owner,
     wallet.agent,
     wallet.address.toLowerCase(),
     wallet.cdpName,
     wallet.network,
-    wallet.createdAt ?? new Date().toISOString(),
+    createdAt,
     wallet.scannedBlock ?? null,
+    createdAt,
   );
   const stored = agentWalletFor(path, owner, wallet.agent, wallet.network);
   if (!stored) throw new Error("agent wallet was not stored");
@@ -416,6 +472,49 @@ export function walletsForOwner(path: string, owner: string): AgentWalletRow[] {
     .prepare("SELECT * FROM agent_wallets WHERE owner = ? ORDER BY id")
     .all(owner.toLowerCase()) as StoredWallet[];
   return rows.map(toWallet);
+}
+
+/** Pauses or resumes one agent. Read again before every signing, so a pause stops a run between trades. */
+/**
+ * Sets or clears the pause flag, as before. A pause or resume event is also logged, but only when the
+ * state actually changes, so pressing Pause twice does not start a new session.
+ */
+export function setWalletPaused(path: string, walletId: number, paused: boolean, now = new Date()): void {
+  const db = openDatabase(path);
+  const at = now.toISOString();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const before = db.prepare("SELECT paused_at FROM agent_wallets WHERE id = ?").get(walletId) as
+      | { paused_at: string | null }
+      | undefined;
+    db.prepare("UPDATE agent_wallets SET paused_at = ? WHERE id = ?").run(paused ? at : null, walletId);
+    if (before && Boolean(before.paused_at) !== paused) {
+      db.prepare("INSERT INTO wallet_pause_events (wallet_id, kind, at) VALUES (?, ?, ?)").run(
+        walletId,
+        paused ? "pause" : "resume",
+        at,
+      );
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Pauses and resumes of one wallet, oldest first. */
+export function pauseEventsForWallet(path: string, walletId: number): { kind: "pause" | "resume"; at: string }[] {
+  return openDatabase(path)
+    .prepare("SELECT kind, at FROM wallet_pause_events WHERE wallet_id = ? ORDER BY at, id")
+    .all(walletId)
+    .map((row) => ({ kind: row.kind as "pause" | "resume", at: String(row.at) }));
+}
+
+export function isWalletPaused(path: string, walletId: number): boolean {
+  const row = openDatabase(path).prepare("SELECT paused_at FROM agent_wallets WHERE id = ?").get(walletId) as
+    | { paused_at: string | null }
+    | undefined;
+  return Boolean(row?.paused_at);
 }
 
 /** Every wallet of one agent on one network, oldest first. */
@@ -442,6 +541,13 @@ export function tryLockWallet(path: string, walletId: number, holder: string, tt
     )
     .run(walletId, holder, now + ttlMs, now);
   return Number(result.changes) > 0;
+}
+
+/** True while a run or a withdrawal holds this wallet. */
+export function isWalletLocked(path: string, walletId: number, now = Date.now()): boolean {
+  return Boolean(
+    openDatabase(path).prepare("SELECT 1 FROM wallet_locks WHERE wallet_id = ? AND expires_at > ?").get(walletId, now),
+  );
 }
 
 export function unlockWallet(path: string, walletId: number, holder: string): void {
@@ -556,6 +662,11 @@ export function setScannedBlock(path: string, walletId: number, block: number): 
   openDatabase(path)
     .prepare("UPDATE agent_wallets SET scanned_block = ? WHERE id = ? AND (scanned_block IS NULL OR scanned_block < ?)")
     .run(block, walletId, block);
+}
+
+/** Starts the deposit scan again from this block. The ledger's unique tx hash makes a repeat harmless. */
+export function rewindScan(path: string, walletId: number, fromBlock: number): void {
+  openDatabase(path).prepare("UPDATE agent_wallets SET scanned_block = ? WHERE id = ?").run(fromBlock - 1, walletId);
 }
 
 /**
@@ -779,4 +890,65 @@ export function eventClassesSince(path: string, symbol: string, sinceIso: string
     summary: row.summary,
     model: row.model,
   }));
+}
+
+/** One page of decisions across several agent wallets, newest first. For an owner's combined activity. */
+export function decisionsPageForWallets(path: string, agentWallets: string[], limit: number, offset: number): DecisionRow[] {
+  if (agentWallets.length === 0) return [];
+  const marks = agentWallets.map(() => "?").join(", ");
+  const rows = openDatabase(path)
+    .prepare(
+      `SELECT ${decisionColumns}
+       FROM decisions
+       WHERE agent_wallet IN (${marks})
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...agentWallets.map((address) => address.toLowerCase()), limit, offset) as StoredDecision[];
+  return rows.map(toDecision);
+}
+
+export function countDecisionsForWallets(path: string, agentWallets: string[]): number {
+  if (agentWallets.length === 0) return 0;
+  const marks = agentWallets.map(() => "?").join(", ");
+  const row = openDatabase(path)
+    .prepare(`SELECT COUNT(*) AS n FROM decisions WHERE agent_wallet IN (${marks})`)
+    .get(...agentWallets.map((address) => address.toLowerCase())) as { n: number };
+  return row.n;
+}
+
+/** One page of the shared market checks (no owner), newest first, optionally for one symbol. */
+export function marketChecksPage(path: string, symbol: string | null, limit: number, offset: number): DecisionRow[] {
+  const db = openDatabase(path);
+  const rows = (
+    symbol
+      ? db
+          .prepare(
+            `SELECT ${decisionColumns} FROM decisions WHERE owner IS NULL AND symbol = ? ORDER BY id DESC LIMIT ? OFFSET ?`,
+          )
+          .all(symbol, limit, offset)
+      : db
+          .prepare(`SELECT ${decisionColumns} FROM decisions WHERE owner IS NULL ORDER BY id DESC LIMIT ? OFFSET ?`)
+          .all(limit, offset)
+  ) as StoredDecision[];
+  return rows.map(toDecision);
+}
+
+export function countMarketChecks(path: string, symbol: string | null): number {
+  const db = openDatabase(path);
+  const row = (
+    symbol
+      ? db.prepare("SELECT COUNT(*) AS n FROM decisions WHERE owner IS NULL AND symbol = ?").get(symbol)
+      : db.prepare("SELECT COUNT(*) AS n FROM decisions WHERE owner IS NULL").get()
+  ) as { n: number };
+  return row.n;
+}
+
+/** The most recent market checks for one symbol, oldest first, for the live chart. */
+export function marketSeries(path: string, symbol: string, limit: number): DecisionRow[] {
+  const db = openDatabase(path);
+  const rows = db
+    .prepare(`SELECT ${decisionColumns} FROM decisions WHERE owner IS NULL AND symbol = ? ORDER BY id DESC LIMIT ?`)
+    .all(symbol, limit) as StoredDecision[];
+  return rows.map(toDecision).reverse();
 }

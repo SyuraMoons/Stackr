@@ -21,6 +21,8 @@ export type ExecutionContext = {
   published: number | null;
   pool: number | null;
   feedFresh: boolean;
+  /** Why the feed is not fresh, e.g. outside US market hours. Defaults to "stale published value". */
+  staleReason?: string | null;
   pausedFeatures: string[];
   holdings: Holdings;
 };
@@ -73,9 +75,10 @@ export function decideResearch(report: ResearchReportData, context: ExecutionCon
 
 /** The execution check from RESEARCH_AGENT.md. Returns why the swap cannot go now, or null. */
 function executionBlock(context: ExecutionContext, side: "buy" | "sell"): string | null {
-  const { published, pool, feedFresh, pausedFeatures } = context;
+  const { published, pool, feedFresh, staleReason, pausedFeatures } = context;
   if (pausedFeatures.length > 0) return `Coinbase paused ${pausedFeatures.join(", ")} for this token`;
-  if (published === null || !feedFresh) return "stale published value";
+  if (published === null) return "stale published value";
+  if (!feedFresh) return staleReason ?? "stale published value";
   if (pool === null || !(pool > 0)) return "no pool price";
   const gapBps = ((pool - published) / published) * 10_000;
   if (side === "buy" && gapBps > MAX_PREMIUM_BPS) return `excessive premium (${Math.round(gapBps)} bps over the published value)`;

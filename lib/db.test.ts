@@ -186,3 +186,109 @@ test("ledger rows remember which token moved", () => {
   assert.equal(stock?.token, "0xb20000000000000000000078ee7ce2fe4908108c");
   assert.equal(usdc?.token, null);
 });
+
+test("a wallet starts paused, so nothing trades it until its owner presses Start", async () => {
+  const { isWalletLocked, isWalletPaused, setWalletPaused, tryLockWallet } = await import("./db.ts");
+  const path = join(mkdtempSync(join(tmpdir(), "stackr-")), "test.sqlite");
+  const wallet = insertAgentWallet(path, {
+    owner: "0x00000000000000000000000000000000000000aa",
+    agent: "gap",
+    address: "0x00000000000000000000000000000000000000bb",
+    cdpName: "sx-pause",
+    network: "base",
+  });
+  assert.equal(wallet.pausedAt, wallet.createdAt);
+  assert.equal(isWalletPaused(path, wallet.id), true);
+
+  // Start.
+  setWalletPaused(path, wallet.id, false);
+  assert.equal(isWalletPaused(path, wallet.id), false);
+
+  // Calling create again returns the stored wallet and does not pause it again.
+  const again = insertAgentWallet(path, {
+    owner: "0x00000000000000000000000000000000000000aa",
+    agent: "gap",
+    address: "0x00000000000000000000000000000000000000bb",
+    cdpName: "sx-pause",
+    network: "base",
+  });
+  assert.equal(again.pausedAt, null);
+
+  setWalletPaused(path, wallet.id, true);
+  assert.equal(isWalletPaused(path, wallet.id), true);
+  assert.ok(agentWalletFor(path, wallet.owner, "gap", "base")?.pausedAt);
+
+  setWalletPaused(path, wallet.id, false);
+  assert.equal(isWalletPaused(path, wallet.id), false);
+  assert.equal(agentWalletFor(path, wallet.owner, "gap", "base")?.pausedAt, null);
+
+  assert.equal(isWalletLocked(path, wallet.id), false);
+  assert.ok(tryLockWallet(path, wallet.id, "run", 60_000));
+  assert.equal(isWalletLocked(path, wallet.id), true);
+});
+
+test("a paused wallet refuses to sign, read fresh at every send", async () => {
+  const { setWalletPaused } = await import("./db.ts");
+  const { realRunDeps } = await import("./runDeps.ts");
+  const { SwapRefusal } = await import("./swap.ts");
+  const path = join(mkdtempSync(join(tmpdir(), "stackr-")), "test.sqlite");
+  const wallet = insertAgentWallet(path, {
+    owner: "0x00000000000000000000000000000000000000cc",
+    agent: "research",
+    address: "0x00000000000000000000000000000000000000dd",
+    cdpName: "sx-pause-send",
+    network: "base",
+  });
+  const config = { network: "base", watchlist: [], walletRpcUrl: "http://127.0.0.1:1", databasePath: path };
+  const deps = realRunDeps(config as unknown as Parameters<typeof realRunDeps>[0]);
+  const tx = { to: "0x00000000000000000000000000000000000000ee" as const, value: 0n };
+
+  // The wallet row the run holds still says unpaused; the database is what counts.
+  setWalletPaused(path, wallet.id, true);
+  await assert.rejects(
+    deps.send(wallet, tx, {} as Parameters<typeof deps.send>[2]),
+    (error: unknown) => error instanceof SwapRefusal && /Paused by the owner/.test(error.message),
+  );
+
+  setWalletPaused(path, wallet.id, false);
+  await assert.rejects(deps.send(wallet, tx, {} as Parameters<typeof deps.send>[2]), (error: unknown) =>
+    !(error instanceof Error && /Paused by the owner/.test(error.message)),
+  );
+});
+
+test("the testnet oracle pushes a price only when it moved, was never set, or is an hour old", async () => {
+  const { needsPush } = await import("./testnet.ts");
+  const now = 1_800_000_000n;
+  assert.equal(needsPush(0n, 0n, 128_000_000n, now), true);
+  assert.equal(needsPush(128_000_000n, now - 60n, 128_050_000n, now), false); // 3.9 bps
+  assert.equal(needsPush(128_000_000n, now - 60n, 128_200_000n, now), true); // 15.6 bps
+  assert.equal(needsPush(128_000_000n, now - 60n, 127_800_000n, now), true); // down 15.6 bps
+  assert.equal(needsPush(128_000_000n, now - 3_600n, 128_000_000n, now), true);
+});
+
+test("setWalletPaused logs a pause or resume only when the state changes", async () => {
+  const { pauseEventsForWallet, setWalletPaused, isWalletPaused } = await import("./db.ts");
+  const path = join(mkdtempSync(join(tmpdir(), "stackr-pause-")), "db.sqlite");
+  const wallet = insertAgentWallet(path, {
+    owner: "0x1111111111111111111111111111111111111111",
+    agent: "gap",
+    address: "0x2222222222222222222222222222222222222222",
+    cdpName: "pause-test",
+    network: "base-sepolia",
+  });
+  // A new wallet is stored paused, with no event: pausing it again logs nothing, the first Start logs a resume.
+  setWalletPaused(path, wallet.id, true, new Date("2026-12-12T09:59:00Z"));
+  assert.deepEqual(pauseEventsForWallet(path, wallet.id), []);
+  setWalletPaused(path, wallet.id, false, new Date("2026-12-12T10:00:00Z"));
+  setWalletPaused(path, wallet.id, true, new Date("2026-12-12T10:01:00Z"));
+  setWalletPaused(path, wallet.id, true, new Date("2026-12-12T10:02:00Z"));
+  assert.equal(isWalletPaused(path, wallet.id), true);
+  setWalletPaused(path, wallet.id, false, new Date("2026-12-12T10:03:00Z"));
+  setWalletPaused(path, wallet.id, false, new Date("2026-12-12T10:04:00Z"));
+  assert.equal(isWalletPaused(path, wallet.id), false);
+  assert.deepEqual(pauseEventsForWallet(path, wallet.id), [
+    { kind: "resume", at: "2026-12-12T10:00:00.000Z" },
+    { kind: "pause", at: "2026-12-12T10:01:00.000Z" },
+    { kind: "resume", at: "2026-12-12T10:03:00.000Z" },
+  ]);
+});

@@ -24,9 +24,16 @@ export async function POST(request: Request, { params }: Params) {
   const wallet = walletOr404(context, agent);
   if (isResponse(wallet)) return wallet;
 
+  if (wallet.pausedAt) return jsonError(409, "This agent is paused. Resume it to run.");
+
   const config = loadConfig();
   try {
     const market = await readMarket(config);
+    // Base Sepolia only: the mock router fills at the mainnet price just read. Mainnet never loads it.
+    if (config.network === "base-sepolia") {
+      const { syncMockPrices } = await import("@/lib/testnet");
+      await syncMockPrices(config, market).catch((error: unknown) => console.error("testnet price push failed", error));
+    }
     const report =
       agent === "gap"
         ? await runAgent(wallet, market, realRunDeps(config))

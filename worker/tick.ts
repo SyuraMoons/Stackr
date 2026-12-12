@@ -1,12 +1,13 @@
 import "./env";
 import { loadConfig, type Config } from "../lib/config";
-import { insertDecision, walletsForNetwork } from "../lib/db";
+import { insertDecision, isWalletPaused, walletsForNetwork } from "../lib/db";
 import { errorText, evaluate, readMarket, rowFor } from "../lib/market";
 import { realResearchDeps } from "../lib/research/deps";
 import { memoizedReports } from "../lib/research/report";
 import { runResearch } from "../lib/research/runResearch";
 import { runAgent, type RunReport } from "../lib/runAgent";
 import { realRunDeps } from "../lib/runDeps";
+import { isStopping } from "../lib/shutdown";
 import type { AgentWalletRow } from "../lib/types";
 
 let warnedBuilderCode = false;
@@ -42,19 +43,42 @@ async function runWallets(config: Config, market: Awaited<ReturnType<typeof read
 
   if (!config.builderCodeSuffix && !warnedBuilderCode) {
     warnedBuilderCode = true;
-    console.warn("BUILDER_CODE_SUFFIX is not set, so swaps go out without a Builder Code.");
+    console.warn("BUILDER_CODE is not set, so swaps go out without a Builder Code.");
+  }
+
+  // Base Sepolia only: the mock router fills at the mainnet price this tick just read. Mainnet never loads it.
+  if (config.network === "base-sepolia") {
+    const { syncMockPrices } = await import("../lib/testnet");
+    await syncMockPrices(config, market).then(
+      (sync) =>
+        console.log(`testnet prices pushed: ${sync.pushed.join(", ") || "none"}; unchanged: ${sync.unchanged.join(", ") || "none"}`),
+      (error: unknown) => console.error(`testnet price push failed, swaps may revert: ${errorText(error)}`),
+    );
   }
 
   const gapDeps = realRunDeps(config);
-  await each(gapWallets, (wallet) => runAgent(wallet, market, gapDeps));
+  await each(config.databasePath, gapWallets, (wallet) => runAgent(wallet, market, gapDeps));
 
   // One scored report per name per tick, shared by every research wallet.
   const researchDeps = researchWallets.length > 0 ? realResearchDeps(config, memoizedReports(config)) : null;
-  if (researchDeps) await each(researchWallets, (wallet) => runResearch(wallet, market, researchDeps));
+  if (researchDeps) await each(config.databasePath, researchWallets, (wallet) => runResearch(wallet, market, researchDeps));
 }
 
-async function each(wallets: AgentWalletRow[], run: (wallet: AgentWalletRow) => Promise<RunReport>): Promise<void> {
+async function each(
+  databasePath: string,
+  wallets: AgentWalletRow[],
+  run: (wallet: AgentWalletRow) => Promise<RunReport>,
+): Promise<void> {
   for (const wallet of wallets) {
+    if (isStopping()) {
+      console.log("shutting down, so the remaining wallets wait for the next start");
+      return;
+    }
+    // Re-read now: a research run before this one can take minutes. A pause during a run is caught at signing.
+    if (isWalletPaused(databasePath, wallet.id)) {
+      console.log(`${wallet.agent} wallet ${wallet.address}: paused by the owner`);
+      continue;
+    }
     try {
       const report = await run(wallet);
       if (report.status === "done") {
