@@ -84,9 +84,19 @@ export async function POST(request: Request, { params }: Params) {
     const config = loadConfig();
     const guardContext = guardContextFor({ info, config, owner, agentWallet });
 
+    const client = publicClientFor(info);
+    // A token's own policy can refuse a transfer to this address. Look first, so no gas is spent on one that would revert.
+    if (stock) {
+      try {
+        await client.call({ account: agentWallet, to: tx.to, data: tx.data });
+      } catch (error) {
+        const short = error instanceof Error ? ((error as Error & { shortMessage?: string }).shortMessage ?? error.message.split("\n")[0]) : "unknown";
+        return jsonError(400, `${stock.symbol} cannot be sent to your wallet right now: ${short}. Nothing was sent.`);
+      }
+    }
+
     const hash = await sendGuarded(wallet.cdpName, info.id, tx, guardContext);
 
-    const client = publicClientFor(info);
     const receipt = await client.waitForTransactionReceipt({ hash, timeout: 60_000 }).catch(() => null);
     if (!receipt || receipt.status !== "success") {
       return jsonError(502, `The withdrawal was sent but has not confirmed. Check transaction ${hash}.`);

@@ -1,5 +1,6 @@
 import { formatUnits } from "viem";
 import { STOCK_TOKEN_DECIMALS, USDC_DECIMALS } from "./network";
+import type { Position } from "./positions";
 import type { FillRow, LedgerRow } from "./types";
 
 /** What an agent wallet holds, in base units. */
@@ -176,6 +177,10 @@ export type TreasuryWire = {
   fills: { id: number; side: "buy" | "sell"; symbol: string; usdc: string; tokens: string; txHash: string; recordedAt: string }[];
   /** A problem reading deposits, said plainly. Null when the scan was fine. */
   depositNote: string | null;
+  /** Stocks held now, with cost and profit. Empty when the wallet holds none. */
+  positions: Position[];
+  /** Each watched stock token's contract, so a withdrawal can name it and offer to add it to a wallet. */
+  tokens: { symbol: string; address: string }[];
 };
 
 /** The treasury as the page needs it: strings for amounts, so bigint never reaches JSON. */
@@ -189,6 +194,8 @@ export function treasuryWire(args: {
   fills: FillRow[];
   symbolByToken: Record<string, string>;
   depositNote: string | null;
+  positions: Position[];
+  tokens: { symbol: string; address: string }[];
 }): TreasuryWire {
   const { treasury } = args;
   const asset = (token: string | null) => (token === null ? "USDC" : token === "eth" ? "ETH" : (args.symbolByToken[token] ?? "token"));
@@ -233,5 +240,7 @@ export function treasuryWire(args: {
       recordedAt: fill.recordedAt,
     })),
     depositNote: args.depositNote,
+    positions: args.positions,
+    tokens: args.tokens,
   };
 }

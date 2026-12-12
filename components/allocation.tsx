@@ -1,8 +1,9 @@
 "use client";
 
 import type { TreasuryView } from "@/components/treasury";
-import { formatUsd } from "@/lib/format";
+import { formatPercent, formatPrice, formatTime, formatUsd } from "@/lib/format";
 import { StockTag } from "@/components/stock-icons";
+import type { Position } from "@/lib/positions";
 
 type Slice = { name: string; note: string; value: number | null; stock?: boolean };
 
@@ -12,6 +13,61 @@ const SWATCHES = ["var(--slice-1)", "var(--slice-2)", "var(--slice-3)", "var(--s
 function amount(value: string, digits: number): string {
   const number = Number(value);
   return Number.isFinite(number) ? number.toLocaleString("en-US", { maximumFractionDigits: digits }) : value;
+}
+
+function signedUsd(value: number): string {
+  return `${value > 0 ? "+" : ""}${formatUsd(value)}`;
+}
+
+/** Profit or loss on one line, with an arrow so colour is never the only cue. */
+export function Pnl({ amount, pct }: { amount: number | null; pct: number | null }) {
+  if (amount === null) return <span className="soft">Not known</span>;
+  const tone = Math.abs(amount) < 0.005 ? "flat" : amount > 0 ? "up" : "down";
+  return (
+    <span className={`figure-profit figure-${tone}`}>
+      {tone === "up" ? "▲ " : tone === "down" ? "▼ " : ""}
+      {signedUsd(amount)}
+      {pct !== null ? ` (${pct > 0 ? "+" : ""}${formatPercent(pct)})` : ""}
+    </span>
+  );
+}
+
+/** The stocks held now: shares, average cost, price, value and profit. Shared by the agent page and the dashboard. */
+export function PositionsTable({ positions, agent }: { positions: Position[]; agent?: string }) {
+  return (
+    <table className="ledger positions">
+      <thead>
+        <tr>
+          {agent ? <th scope="col">Agent</th> : null}
+          <th scope="col">Stock</th>
+          <th scope="col" className="num">Shares</th>
+          <th scope="col" className="num">Avg cost</th>
+          <th scope="col" className="num">Price</th>
+          <th scope="col" className="num">Value</th>
+          <th scope="col">Profit / loss</th>
+          <th scope="col">Last trade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {positions.map((position) => (
+          <tr key={position.symbol}>
+            {agent ? <td data-label="Agent">{agent}</td> : null}
+            <td data-label="Stock">
+              <StockTag symbol={position.symbol} strong />
+            </td>
+            <td data-label="Shares" className="num">{amount(position.shares, 6)}</td>
+            <td data-label="Avg cost" className="num">{position.avgCost === null ? <span className="soft">Not known</span> : formatPrice(position.avgCost)}</td>
+            <td data-label="Price" className="num">{position.priceNow === null ? <span className="soft">No price</span> : formatPrice(position.priceNow)}</td>
+            <td data-label="Value" className="num">{formatUsd(position.value) ?? <span className="soft">No price</span>}</td>
+            <td data-label="Profit / loss" className="num">
+              <Pnl amount={position.unrealized} pct={position.unrealizedPct} />
+            </td>
+            <td data-label="Last trade">{position.lastTradeAt ? formatTime(position.lastTradeAt) : <span className="soft">Sent in</span>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }
 
 /**
@@ -33,7 +89,7 @@ export function Allocation({
     return (
       <section className="panel" aria-labelledby="allocation-heading">
         <div className="panel-head">
-          <h2 id="allocation-heading">Where the money is</h2>
+          <h2 id="allocation-heading">Positions and cash</h2>
         </div>
         <p className={treasury.state === "error" ? "" : "soft"} role={treasury.state === "error" ? "alert" : "status"}>
           {treasury.state === "error" ? treasury.message : "Reading balances."}
@@ -42,7 +98,8 @@ export function Allocation({
     );
   }
 
-  const { summary } = treasury.data;
+  const { summary, positions, decisions } = treasury.data;
+  const lastReason = decisions[0]?.reason ?? null;
   const slices: Slice[] = [
     { name: "USDC", note: "Cash, ready to buy", value: Number(summary.usdcNow) },
     ...summary.held.map((token) => ({
@@ -60,11 +117,20 @@ export function Allocation({
   return (
     <section className="panel" aria-labelledby="allocation-heading">
       <div className="panel-head">
-        <h2 id="allocation-heading">Where the money is</h2>
+        <h2 id="allocation-heading">Positions and cash</h2>
         <p className="soft">
           {summary.held.length === 0 ? "All in cash right now." : `Cash and ${summary.held.length} stock${summary.held.length === 1 ? "" : "s"}`}
         </p>
       </div>
+
+      {positions.length > 0 ? (
+        <PositionsTable positions={positions} />
+      ) : (
+        <p className="soft" role="status">
+          No stocks held, so it is all in cash.
+          {lastReason ? ` Last check: ${lastReason}${/[.!?]$/.test(lastReason) ? "" : "."}` : " It has not checked the market yet."}
+        </p>
+      )}
 
       {known && total > 0 ? (
         <div className="alloc-bar" aria-hidden="true">

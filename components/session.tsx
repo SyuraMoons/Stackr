@@ -325,6 +325,8 @@ export type SessionValue = {
   run: (agent: AgentId) => Promise<void>;
   /** Sends USDC (and optional ETH for gas) from the connected wallet to an agent wallet, after the wallet approves. */
   fund: (agentAddress: string, usdc: string, eth: string, onStep: (text: string) => void) => Promise<FundResult>;
+  /** Asks the connected wallet to list a token, so a withdrawn stock shows up in it. Returns a plain sentence to show. */
+  addToken: (symbol: string, address: string, decimals: number) => Promise<string>;
 };
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -605,6 +607,21 @@ export function SessionProvider({
     return result;
   }
 
+  async function addToken(symbol: string, address: string, decimals: number): Promise<string> {
+    if (!provider) return "No wallet found in this browser.";
+    try {
+      const added = await provider.request({
+        method: "wallet_watchAsset",
+        // EIP-747 takes the object itself, not a list.
+        params: { type: "ERC20", options: { address, symbol, decimals } } as never,
+      });
+      return added === false ? `${symbol} was not added. You can add it by pasting the contract address.` : `${symbol} is in your wallet's token list.`;
+    } catch (error) {
+      if (errorCode(error) === 4001) return `${symbol} was not added.`;
+      return `Your wallet could not add ${symbol}. Paste the contract address to add it.`;
+    }
+  }
+
   async function disconnect() {
     generation.current += 1;
     setSession(null);
@@ -633,6 +650,7 @@ export function SessionProvider({
     disconnect,
     run,
     fund,
+    addToken,
   };
 
   return (

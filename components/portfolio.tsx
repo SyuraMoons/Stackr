@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { PositionsTable } from "@/components/allocation";
 import { useAgentWallet, type WalletStep } from "@/components/agent-wallet";
 import { NEXT_STEP } from "@/components/run-button";
 import { useSession } from "@/components/session";
@@ -210,12 +211,63 @@ function AgentTile({ state, detailed }: { state: AgentState; detailed: boolean }
   );
 }
 
+/** Every stock either agent holds, one table, each row tagged with its agent. Says why it is empty. */
+function YourPositions({ states }: { states: AgentState[] }) {
+  const { session } = useSession();
+  if (!session) return null;
+  const ready = states.filter((state) => state.treasury.state === "ready");
+  if (ready.length === 0) return null;
+  const rows = ready.flatMap((state) =>
+    state.treasury.state === "ready" ? state.treasury.data.positions.map((position) => ({ agent: state.def.name, position })) : [],
+  );
+  const reasons = ready.flatMap((state) =>
+    state.treasury.state === "ready" && state.treasury.data.decisions[0]
+      ? [`${state.def.name}: ${state.treasury.data.decisions[0].reason}`]
+      : [],
+  );
+  return (
+    <section className="panel" aria-labelledby="positions-heading">
+      <div className="panel-head">
+        <h2 id="positions-heading">Your positions</h2>
+        <p className="soft">{rows.length === 0 ? "All in cash right now" : `${rows.length} stock${rows.length === 1 ? "" : "s"} held`}</p>
+      </div>
+      {rows.length > 0 ? (
+        <div className="positions-by-agent">
+          {states.map((state) => {
+            const mine = rows.filter((row) => row.agent === state.def.name).map((row) => row.position);
+            return mine.length > 0 ? (
+              <div key={state.def.id}>
+                <h3 className="positions-agent">
+                  <Link href={`/agents/${state.def.id}`}>{state.def.name}</Link>
+                </h3>
+                <PositionsTable positions={mine} />
+              </div>
+            ) : null;
+          })}
+        </div>
+      ) : (
+        <>
+          <p className="soft">No agent holds a stock yet. Each trade shows up here with its cost and profit.</p>
+          {reasons.length > 0 ? (
+            <ul className="soft">
+              {reasons.map((reason) => (
+                <li key={reason}>Last check, {reason}</li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 /** Hero (optional) plus one tile per agent. */
 export function MyAgents({ agents, hero = false, detailed = false }: { agents: AgentDef[]; hero?: boolean; detailed?: boolean }) {
   const states = useAgents(agents);
   return (
     <>
       {hero ? <Hero states={states} /> : null}
+      {hero ? <YourPositions states={states} /> : null}
       <section className="tiles-section" aria-labelledby="agents-heading">
         <div className="panel-head">
           <h2 id="agents-heading">{detailed ? "Choose an agent" : "Your agents"}</h2>

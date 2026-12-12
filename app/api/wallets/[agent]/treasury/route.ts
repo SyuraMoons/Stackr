@@ -10,6 +10,7 @@ import {
   marketRowAtOrBefore,
   researchReportsForWallet,
 } from "@/lib/db";
+import { computePositions } from "@/lib/positions";
 import { computeTreasury, treasuryWire } from "@/lib/treasury";
 import { isResponse, jsonError, jsonOk, parseAgent, routeContext, walletOr404 } from "@/lib/walletRoute";
 
@@ -68,6 +69,15 @@ export async function GET(request: Request, { params }: Params) {
     symbolByToken,
   });
 
+  const positions = computePositions({
+    fills,
+    ledger,
+    balances: balances.tokens.map((token) => ({ symbol: token.symbol, raw: BigInt(token.raw), shares: token.shares })),
+    symbolByToken,
+    publishedAt: (symbol, iso) => (marketRowAtOrBefore(path, symbol, iso) ?? marketRowAfter(path, symbol, iso))?.published ?? null,
+    publishedNow,
+  });
+
   const reports = agent === "research" ? researchReportsForWallet(path, wallet.address, 100) : [];
   return jsonOk({
     ...treasuryWire({
@@ -80,6 +90,8 @@ export async function GET(request: Request, { params }: Params) {
       fills,
       symbolByToken,
       depositNote,
+      positions,
+      tokens: context.network.tokens.map((token) => ({ symbol: token.symbol, address: token.address })),
     }),
     decisions: decisionsForWallet(path, wallet.address, 100),
     reports: Object.fromEntries(reports.map(({ report }) => [String(report.decisionId), report])),

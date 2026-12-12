@@ -3,8 +3,10 @@
 import { useState } from "react";
 import { formatUnits } from "viem";
 import { parseAmount } from "@/lib/fund";
-import { txUrl } from "@/lib/format";
+import { formatUsd, truncateAddress, txUrl } from "@/lib/format";
+import { useSession } from "@/components/session";
 import { StockTag } from "@/components/stock-icons";
+import type { Position } from "@/lib/positions";
 
 /** The route keeps this much ETH when ETH is withdrawn as "all", so the send can pay its own gas. Custom ETH is capped the same. */
 const ETH_GAS_RESERVE = 20_000_000_000_000n;
@@ -60,6 +62,8 @@ export function WithdrawPanel({
   onDone,
   onClose,
   hidden = false,
+  positions = [],
+  tokens = [],
 }: {
   agent: "gap" | "research";
   wallet: WithdrawBalances;
@@ -69,7 +73,14 @@ export function WithdrawPanel({
   onClose: () => void;
   /** Kept mounted while hidden, so a send that may still confirm keeps its guard after Close. */
   hidden?: boolean;
+  /** What the wallet holds and what it is worth, so each stock line says what is coming back. */
+  positions?: Position[];
+  /** Each stock token's contract. */
+  tokens?: { symbol: string; address: string }[];
 }) {
+  const { addToken } = useSession();
+  const [sentStocks, setSentStocks] = useState<string[]>([]);
+  const [addNote, setAddNote] = useState<string | null>(null);
   const [mode, setMode] = useState<"all" | "custom">("all");
   const [keepGas, setKeepGas] = useState(false);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
@@ -82,6 +93,14 @@ export function WithdrawPanel({
   const [confirmAgain, setConfirmAgain] = useState(false);
 
   const assets = assetsOf(wallet);
+  const positionOf = (symbol: string) => positions.find((position) => position.symbol === symbol);
+  const contractOf = (symbol: string) => tokens.find((token) => token.symbol === symbol)?.address ?? null;
+  const stockNote = (symbol: string) => {
+    const position = positionOf(symbol);
+    const bits = [position ? `about ${position.shares} shares` : null, position && position.value !== null ? `worth about ${formatUsd(position.value)}` : null];
+    return bits.filter(Boolean).join(" · ");
+  };
+  const anyStock = assets.some((asset) => isStock(asset.symbol));
 
   async function send() {
     setError(null);
@@ -131,6 +150,7 @@ export function WithdrawPanel({
           break;
         }
         sent.push(((await response.json()) as { txHash: string }).txHash);
+        if (isStock(asset.symbol)) setSentStocks((current) => (current.includes(asset.symbol) ? current : [...current, asset.symbol]));
       }
     } catch {
       // The connection can drop after the server has already sent, so the next send asks first here too.
@@ -190,8 +210,14 @@ export function WithdrawPanel({
                   .filter((asset) => !(keepGas && asset.symbol === "ETH"))
                   .map((asset) => (
                     <li key={asset.symbol}>
-                      <span>{isStock(asset.symbol) ? <StockTag symbol={asset.symbol} /> : asset.label}</span>
-                      <span className="num">{asset.symbol === "ETH" ? `about ${asset.heldText}` : asset.heldText}</span>
+                      <span>
+                        {isStock(asset.symbol) ? <StockTag symbol={asset.symbol} /> : asset.label}
+                        {isStock(asset.symbol) ? <span className="soft sheet-sub">{stockNote(asset.symbol)}</span> : null}
+                        {isStock(asset.symbol) && contractOf(asset.symbol) ? (
+                          <span className="soft sheet-sub">Token contract <span className="num">{truncateAddress(contractOf(asset.symbol) as string)}</span></span>
+                        ) : null}
+                      </span>
+                      <span className="num">{asset.symbol === "ETH" ? `about ${asset.heldText}` : isStock(asset.symbol) ? `${asset.heldText} tokens` : asset.heldText}</span>
                     </li>
                   ))}
               </ul>
@@ -207,7 +233,8 @@ export function WithdrawPanel({
               {assets.map((asset) => (
                 <label key={asset.symbol}>
                   <span>
-                    {isStock(asset.symbol) ? <StockTag symbol={asset.symbol} /> : asset.label} <span className="soft num">· up to {asset.heldText}</span>
+                    {isStock(asset.symbol) ? <StockTag symbol={asset.symbol} /> : asset.label} <span className="soft num">· up to {asset.heldText}{isStock(asset.symbol) ? " tokens" : ""}</span>
+                    {isStock(asset.symbol) && stockNote(asset.symbol) ? <span className="soft sheet-sub">{stockNote(asset.symbol)}</span> : null}
                   </span>
                   <span className="field-row">
                     <input
@@ -233,6 +260,11 @@ export function WithdrawPanel({
             </div>
           )}
 
+          {anyStock ? (
+            <p className="soft">
+              Stocks come back as their tokens, not as USDC. Nothing is sold. The agent&apos;s shares of {assets.filter((asset) => isStock(asset.symbol)).map((asset) => asset.symbol).join(", ")} arrive in your wallet as the same tokens.
+            </p>
+          ) : null}
           <p className="soft">
             Goes only to the wallet you signed in with, <span className="num">{owner}</span>. Each asset is a separate transfer.
           </p>
@@ -256,6 +288,24 @@ export function WithdrawPanel({
             : "The last withdrawal may still confirm. Open its link below and check it first. Withdraw again only if it failed."}
         </p>
       ) : null}
+      {sentStocks.length > 0 ? (
+        <div className="sheet-actions">
+          {sentStocks.map((symbol) => {
+            const address = contractOf(symbol);
+            return address ? (
+              <button
+                key={symbol}
+                type="button"
+                className="tool-button"
+                onClick={() => void addToken(symbol, address, STOCK_TOKEN_DECIMALS).then(setAddNote)}
+              >
+                Add {symbol} to my wallet
+              </button>
+            ) : null;
+          })}
+        </div>
+      ) : null}
+      {addNote ? <p role="status">{addNote}</p> : null}
       {step ? <p role="status">{step}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {hashes.length > 0 ? (
