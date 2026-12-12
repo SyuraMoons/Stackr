@@ -1,4 +1,5 @@
 import type { NetworkId } from "./config";
+import { demoSwingFrom } from "./testnetDemo";
 
 /** What the UI says about which network this server runs, and where the other one is. */
 export type ModeInfo = {
@@ -19,10 +20,15 @@ export function modeInfo(network: NetworkId, env: NodeJS.ProcessEnv = process.en
   const local = env.NODE_ENV !== "production";
   const url = (value: string | undefined, fallback: string) => value?.trim().replace(/\/+$/, "") || (local ? fallback : null);
   if (network === "base-sepolia") {
+    const swing = demoSwingFrom(network, env.TESTNET_DEMO_SWING_BPS);
+    const prices =
+      swing > 0
+        ? `Pool prices follow mainnet's, moved up to ${swing / 100}% either way over each hour so the agents can be seen buying and selling`
+        : "Prices are live mainnet prices";
     return {
       network,
       label: "Testnet",
-      detail: "Base Sepolia with test USDC. Prices are live mainnet prices; trades fill on a mock router, at any hour.",
+      detail: `Base Sepolia with test USDC. ${prices}; trades fill on a mock router, at any hour.`,
       switchLabel: "Switch to mainnet",
       switchUrl: url(env.MAINNET_URL, LOCAL_MAINNET),
     };

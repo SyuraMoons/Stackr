@@ -5,6 +5,7 @@ import { tradeThresholdBps } from "./poolMath";
 import { feedFreshness } from "./marketHours";
 import { fetchPublished } from "./quotes";
 import { decide, type Decision, type Holdings } from "./rule";
+import { demoLabel, demoShiftBps, shiftedPrice } from "./testnetDemo";
 import type { DecisionRow } from "./types";
 
 /** One symbol's prices at one moment. Read once per tick and shared by every wallet's decision. */
@@ -77,9 +78,12 @@ export async function readSymbol(config: Config, symbol: string, nowMs: number):
   if (!poolRead.ok) {
     return { ...base, pool: null, poolAddress: null, roundTripBps: null, thresholdBps: null, poolMiss: poolRead.reason };
   }
+  // Base Sepolia only (0 on mainnet): a labeled swing so testnet agents can be seen trading. See lib/testnetDemo.ts.
+  const shift = demoShiftBps(config, nowMs);
   return {
     ...base,
-    pool: poolRead.price,
+    reasonPrefix: shift === 0 ? reasonPrefix : `${demoLabel(shift)}${reasonPrefix}`,
+    pool: shiftedPrice(poolRead.price, shift),
     poolAddress: poolRead.pool,
     roundTripBps: poolRead.roundTripBps,
     thresholdBps: tradeThresholdBps(config.minGapBps, poolRead.roundTripBps),

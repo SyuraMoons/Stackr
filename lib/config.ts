@@ -1,4 +1,5 @@
 import { Attribution } from "ox/erc8021";
+import { demoSwingFrom } from "./testnetDemo";
 
 export type NetworkId = "base" | "base-sepolia";
 
@@ -41,6 +42,8 @@ export type Config = {
   runCooldownMs: number;
   /** Signs the login cookie. Null until set; routes that need it refuse to run without it. */
   sessionSecret: string | null;
+  /** Base Sepolia only: how far, in bps, the testnet pool price swings around mainnet's. Always 0 on mainnet. See lib/testnetDemo.ts. */
+  testnetDemoSwingBps: number;
 };
 
 /**
@@ -99,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     llmDailyTotal: numberFrom(env.LLM_DAILY_TOTAL, 300),
     runCooldownMs: numberFrom(env.RUN_COOLDOWN_MS, 60_000),
     sessionSecret: env.SESSION_SECRET || null,
+    testnetDemoSwingBps: demoSwingFrom(network, env.TESTNET_DEMO_SWING_BPS),
   };
 }
 
