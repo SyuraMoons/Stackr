@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { BASE_CHAIN_ID, baseChainRequest, isChainId, walletChain, type ChainRequest, type WalletChain } from "@/lib/base";
@@ -15,12 +16,18 @@ import type { NetworkId } from "@/lib/config";
 import type { AgentId } from "@/lib/agents";
 import { formatAmount, truncateAddress } from "@/lib/format";
 import { MAX_GAS_ETH_WEI, parseAmount } from "@/lib/fund";
-
-type Eip1193 = {
-  request: (args: { method: string; params?: readonly unknown[] }) => Promise<unknown>;
-  on?: (event: string, listener: (...args: unknown[]) => void) => void;
-  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
-};
+import {
+  announcedWallets,
+  legacyProvider,
+  resolveProvider,
+  savedWalletId,
+  saveWalletId,
+  serverWallets,
+  subscribeWallets,
+  walletOptions,
+  type Eip1193,
+  type WalletOption,
+} from "@/lib/walletDiscovery";
 
 export type Session = {
   address: string;
@@ -28,13 +35,6 @@ export type Session = {
   usdc: string | null;
   usdcError: string | null;
 };
-
-function ethereumProvider(): Eip1193 | null {
-  if (typeof window === "undefined") return null;
-  const candidate = (window as Window & { ethereum?: Eip1193 }).ethereum;
-  if (!candidate || typeof candidate.request !== "function") return null;
-  return candidate;
-}
 
 function errorCode(error: unknown): number | null {
   if (typeof error !== "object" || error === null || !("code" in error)) return null;
@@ -380,7 +380,25 @@ export function SessionProvider({
   const generation = useRef(0);
   const address = session?.address ?? null;
 
-  const applyBalance = useCallback((nextAddress: string, chainOk: boolean) => {
+  // Which installed wallet this visitor uses. With no saved choice it is window.ethereum, as before.
+  const announced = useSyncExternalStore(subscribeWallets, announcedWallets, serverWallets);
+  const [walletId, setWalletId] = useState<string | null>(() => (typeof window === "undefined" ? null : savedWalletId()));
+  const [legacyTick, setLegacyTick] = useState(0);
+  const [choosing, setChoosing] = useState<WalletOption[] | null>(null);
+  useEffect(() => {
+    // Some wallets set window.ethereum after the page loads.
+    const bump = () => setLegacyTick((tick) => tick + 1);
+    window.addEventListener("ethereum#initialized", bump);
+    return () => window.removeEventListener("ethereum#initialized", bump);
+  }, []);
+  const provider = useMemo(
+    () => resolveProvider(announced, legacyProvider(), walletId),
+    // legacyTick re-reads window.ethereum once a late wallet sets it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [announced, walletId, legacyTick],
+  );
+
+  const applyBalance = useCallback((nextAddress: string, chainOk: boolean, source: Eip1193 | null) => {
     const ticket = ++generation.current;
     setSession((current) =>
       current && sameAddress(current.address, nextAddress)
@@ -388,8 +406,7 @@ export function SessionProvider({
         : current,
     );
     if (!chainOk) return;
-    const provider = ethereumProvider();
-    if (!provider) {
+    if (!source) {
       setSession((current) =>
         current && sameAddress(current.address, nextAddress)
           ? { ...current, usdcError: "No wallet found in this browser." }
@@ -397,7 +414,7 @@ export function SessionProvider({
       );
       return;
     }
-    void readUsdc(provider, nextAddress, chain)
+    void readUsdc(source, nextAddress, chain)
       .then((raw) => {
         if (ticket !== generation.current) return;
         const formatted = formatAmount(raw);
@@ -423,9 +440,9 @@ export function SessionProvider({
   }, [chain]);
 
   const openSession = useCallback(
-    (nextAddress: string, chainOk: boolean) => {
+    (nextAddress: string, chainOk: boolean, source: Eip1193) => {
       setSession(blankSession(nextAddress));
-      applyBalance(nextAddress, chainOk);
+      applyBalance(nextAddress, chainOk, source);
     },
     [applyBalance],
   );
@@ -442,7 +459,6 @@ export function SessionProvider({
       );
 
     const verify = () => {
-      const provider = ethereumProvider();
       if (!provider) {
         notConnected("No wallet found in this browser.");
         return;
@@ -458,7 +474,7 @@ export function SessionProvider({
           }
           const chainId = await provider.request({ method: "eth_chainId" });
           if (cancelled) return;
-          applyBalance(expected, isChainId(chainId, chain.id));
+          applyBalance(expected, isChainId(chainId, chain.id), provider);
         })
         .catch(() => {
           if (!cancelled) notConnected("Could not reach the wallet.");
@@ -466,18 +482,14 @@ export function SessionProvider({
     };
 
     verify();
-    window.addEventListener("ethereum#initialized", verify);
     return () => {
       cancelled = true;
       generation.current += 1;
-      window.removeEventListener("ethereum#initialized", verify);
     };
-  }, [initialAddress, applyBalance, chain.id]);
+  }, [initialAddress, applyBalance, chain.id, provider]);
 
   useEffect(() => {
-    if (!address) return;
-    const provider = ethereumProvider();
-    if (!provider?.on) return;
+    if (!address || !provider?.on) return;
 
     const onAccounts = (value: unknown) => {
       const accounts = accountList(value);
@@ -490,11 +502,9 @@ export function SessionProvider({
         return;
       }
       if (accounts.some((account) => sameAddress(account, address))) {
-        const currentProvider = ethereumProvider();
-        if (!currentProvider) return;
-        void currentProvider
+        void provider
           .request({ method: "eth_chainId" })
-          .then((chainId) => applyBalance(address, isChainId(chainId, chain.id)))
+          .then((chainId) => applyBalance(address, isChainId(chainId, chain.id), provider))
           .catch(() => setNote("Could not read the wallet."));
         return;
       }
@@ -506,7 +516,7 @@ export function SessionProvider({
     };
 
     const onChain = (value: unknown) => {
-      applyBalance(address, isChainId(value, chain.id));
+      applyBalance(address, isChainId(value, chain.id), provider);
     };
 
     provider.on("accountsChanged", onAccounts);
@@ -515,15 +525,30 @@ export function SessionProvider({
       provider.removeListener?.("accountsChanged", onAccounts);
       provider.removeListener?.("chainChanged", onChain);
     };
-  }, [address, applyBalance, chain.id]);
+  }, [address, applyBalance, chain.id, provider]);
 
+  /** Offers the installed wallets. With only one, it opens that one straight away. */
   async function connect() {
     setNote(null);
-    const provider = ethereumProvider();
-    if (!provider) {
+    // The live list, not this render's copy, so a wallet that announced a moment ago is offered too.
+    const options = walletOptions(announcedWallets(), legacyProvider());
+    if (options.length === 0) {
       setNote("No wallet found in this browser.");
       return;
     }
+    if (options.length === 1) {
+      await connectWith(options[0]);
+      return;
+    }
+    setChoosing(options);
+  }
+
+  async function connectWith(option: WalletOption) {
+    setChoosing(null);
+    setNote(null);
+    setWalletId(option.id);
+    saveWalletId(option.id);
+    const provider = option.provider;
     setBusy(true);
     try {
       const accounts = accountList(await provider.request({ method: "eth_requestAccounts" }));
@@ -541,7 +566,7 @@ export function SessionProvider({
       await signIn(provider, nextAddress);
       // On testnet the balance lives on Base Sepolia. Declining the switch keeps the sign-in; the nav then asks to switch.
       const onWalletChain = chain.id === BASE_CHAIN_ID ? "ok" : await ensureChain(provider, chain.request).catch(() => "failed" as const);
-      openSession(nextAddress, onWalletChain === "ok");
+      openSession(nextAddress, onWalletChain === "ok", provider);
     } catch (error) {
       if (errorCode(error) === 4001) setNote("The wallet was not accepted.");
       else if (error instanceof SignInError) setNote(error.message);
@@ -573,11 +598,10 @@ export function SessionProvider({
 
   async function fund(agentAddress: string, usdc: string, eth: string, onStep: (text: string) => void): Promise<FundResult> {
     if (!session) return { hashes: [], pending: null, error: "Sign in first." };
-    const provider = ethereumProvider();
     if (!provider) return { hashes: [], pending: null, error: "No wallet found in this browser." };
     const result = await sendFunds(provider, session.address, chain, agentAddress, usdc, eth, onStep);
     const current = await provider.request({ method: "eth_chainId" }).catch(() => null);
-    applyBalance(session.address, isChainId(current, chain.id));
+    applyBalance(session.address, isChainId(current, chain.id), provider);
     return result;
   }
 
@@ -588,13 +612,14 @@ export function SessionProvider({
     setRunNote(null);
     setBusy(true);
     try {
-      const [cleared] = await Promise.all([signOut(), revokeWalletAccess(ethereumProvider())]);
+      const [cleared] = await Promise.all([signOut(), revokeWalletAccess(provider)]);
       if (!cleared) setNote("Could not sign out on the server. Reload the page and disconnect again.");
     } finally {
       setBusy(false);
     }
   }
 
+  const closePicker = useCallback(() => setChoosing(null), []);
   const balance = session ? usdcLine(session, chain) : null;
   const value: SessionValue = {
     session,
@@ -610,5 +635,71 @@ export function SessionProvider({
     fund,
   };
 
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+  return (
+    <SessionContext.Provider value={value}>
+      {children}
+      {choosing ? (
+        <WalletPicker options={choosing} onPick={(option) => void connectWith(option)} onClose={closePicker} />
+      ) : null}
+    </SessionContext.Provider>
+  );
+}
+
+/** Lists the installed wallets so the visitor picks one, instead of whichever owns window.ethereum. */
+function WalletPicker({
+  options,
+  onPick,
+  onClose,
+}: {
+  options: WalletOption[];
+  onPick: (option: WalletOption) => void;
+  onClose: () => void;
+}) {
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    first.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      opener?.focus();
+    };
+  }, [onClose]);
+
+  return (
+    <div className="picker-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="picker card" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+        <h2 id="picker-title" className="picker-title">
+          Choose a wallet
+        </h2>
+        <ul className="picker-list">
+          {options.map((option, index) => (
+            <li key={option.id}>
+              <button
+                type="button"
+                className="picker-option"
+                ref={index === 0 ? first : undefined}
+                onClick={() => onPick(option)}
+              >
+                {option.icon ? (
+                  // A data: URI from the wallet itself. An <img> never runs script inside an SVG.
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={option.icon} alt="" width={28} height={28} />
+                ) : (
+                  <span className="picker-icon-blank" aria-hidden="true" />
+                )}
+                <span>{option.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="action action-quiet picker-cancel" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
 }
