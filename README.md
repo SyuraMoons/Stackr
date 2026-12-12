@@ -4,7 +4,7 @@
 
 Base Stocks Maxxing Season · Track: **Agentic Stock Finance** · Partner: **Bankr** (LLM Gateway)
 
-> [Demo video and X post](https://x.com/SyuraMoons/status/2131814861210563060) · Live app: not deployed, run it locally (see Run it locally below)
+> [Demo video and X post](https://x.com/SyuraMoons/status/2131814861210563060) · Live app: [mainnet](https://stackr-main.up.railway.app/) · [Base Sepolia testnet](https://stackr-test.up.railway.app/)
 
 You sign in with a Base wallet, fund an agent with USDC (plus a little ETH for gas), and it trades tokenized stocks (NVDAc, TSLAc, AAPLc) from its own wallet to build your treasury. Code makes every trade decision. The rule is fixed before the swap, the decision is written down before the swap, and a small pure function checks every transaction before the server signs it. A language model reads filings and writes notes; it never picks the trade. Each treasury is scored against simply buying the same stocks and holding them, and the page says so when holding wins.
 
