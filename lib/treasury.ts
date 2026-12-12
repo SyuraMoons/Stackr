@@ -33,6 +33,8 @@ export type Treasury = {
   withdrawn: number | null;
   /** Dollars deposited. */
   deposited: number;
+  /** False when a stock token arrived with no published value logged for that time: the deposit cannot be priced, so no profit is shown. */
+  depositsPriced: boolean;
   /** What the deposits would be worth now had each been put into the same names on the day it arrived. Null when a price is missing. */
   holdValue: number | null;
   /** (value now + value withdrawn) minus the hold value. Positive means the agent is ahead of holding. */
@@ -59,6 +61,7 @@ export function computeTreasury(input: TreasuryInput): Treasury {
   let withdrawn: number | null = 0;
   const units = new Map<string, number>();
   let baselineKnown = symbols.length > 0;
+  let depositsPriced = true;
 
   for (const entry of chronological) {
     if (entry.token === "eth") continue; // gas money, not part of the treasury
@@ -79,6 +82,18 @@ export function computeTreasury(input: TreasuryInput): Treasury {
         usdcOut += entry.amount;
         if (withdrawn !== null) withdrawn += usd(entry.amount);
       }
+    } else if (entry.kind === "deposit") {
+      // Stock that arrived (sent in, or minted by the testnet seed) is money put in, at its published value that day.
+      const symbol = input.symbolByToken[entry.token];
+      const price = symbol ? input.publishedAt(symbol, entry.recordedAt) : null;
+      if (!symbol || price === null || !(price > 0)) {
+        depositsPriced = false;
+        baselineKnown = false;
+        continue;
+      }
+      const shares = Number(formatUnits(entry.amount, STOCK_TOKEN_DECIMALS));
+      deposited += shares * price;
+      units.set(symbol, (units.get(symbol) ?? 0) + shares);
     } else if (entry.kind === "withdrawal") {
       // A token leaving is worth its published value when it left.
       const symbol = input.symbolByToken[entry.token];
@@ -114,6 +129,7 @@ export function computeTreasury(input: TreasuryInput): Treasury {
     valueNow,
     withdrawn,
     deposited,
+    depositsPriced,
     holdValue,
     vsHold,
     vsHoldPct: vsHold !== null && holdValue !== null && holdValue > 0 ? vsHold / holdValue : null,
@@ -123,6 +139,7 @@ export function computeTreasury(input: TreasuryInput): Treasury {
 
 /** One honest sentence for the page, from the figures and nothing else. */
 export function vsHoldSentence(treasury: Treasury): string {
+  if (!treasury.depositsPriced) return "A stock token was sent in with no published value logged for that time, so profit is not shown.";
   if (treasury.deposited === 0) return "No deposit yet, so there is nothing to compare with holding.";
   if (treasury.vsHold === null) {
     return "No published value was logged for one of these names at a deposit or now, so the comparison with holding is not shown.";
@@ -145,6 +162,7 @@ export type TreasuryWire = {
     usdcOut: string;
     usdcNow: string;
     deposited: number;
+    depositsPriced: boolean;
     withdrawn: number | null;
     valueNow: number | null;
     holdValue: number | null;
@@ -185,6 +203,7 @@ export function treasuryWire(args: {
       usdcOut: formatUnits(treasury.usdcOut, USDC_DECIMALS),
       usdcNow: formatUnits(treasury.usdcNow, USDC_DECIMALS),
       deposited: treasury.deposited,
+      depositsPriced: treasury.depositsPriced,
       withdrawn: treasury.withdrawn,
       valueNow: treasury.valueNow,
       holdValue: treasury.holdValue,

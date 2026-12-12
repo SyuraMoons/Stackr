@@ -151,3 +151,20 @@ export function countdown(lastIso: string | null, tickMs: number, nowMs: number)
   const seconds = total % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+
+const SUPPLY = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const SUPPLY_WHOLE = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+
+/** A token count: whole numbers with separators below 100,000, compact above (1.2M). Null for none. */
+export function formatSupply(value: number | null): string | null {
+  if (value === null || !Number.isFinite(value) || value <= 0) return null;
+  return value >= 100_000 ? SUPPLY.format(value) : SUPPLY_WHOLE.format(value);
+}
+
+/** YYYY-MM-DD in UTC, or null when the date is missing or unreadable. */
+export function formatDay(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString().slice(0, 10);
+}

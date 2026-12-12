@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server";
 import { readBalances } from "@/lib/balances";
 import { isResponse, jsonError, jsonOk, parseAgent, routeContext, walletOr404 } from "@/lib/walletRoute";
 
@@ -17,9 +18,13 @@ export async function GET(request: Request, { params }: Params) {
 
   try {
     const balances = await readBalances(context.network, wallet.address as `0x${string}`);
-    return jsonOk({ agent, address: wallet.address, network: wallet.network, ...balances });
+    return jsonOk({ agent, address: wallet.address, network: wallet.network, paused: wallet.pausedAt !== null, ...balances });
   } catch (error) {
     console.error("read balances failed", error);
-    return jsonError(502, "Could not read the balance from the chain. Try again.");
+    // Pause must stay reachable when the chain cannot be read, so the flag still comes back.
+    return NextResponse.json(
+      { error: "Could not read the balance from the chain. Try again.", paused: wallet.pausedAt !== null },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
+    );
   }
 }

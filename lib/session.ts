@@ -2,7 +2,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 /** Server only. The browser never sees the secret, and the cookie is HttpOnly. */
 export const SESSION_COOKIE = "stackr_session";
-export const NONCE_COOKIE = "stackr_nonce";
+/**
+ * Per network, so signing in on the mainnet and testnet servers at once (both on 127.0.0.1) cannot swap nonces.
+ * The session cookie is shared on purpose: it only names the signed-in Base address, so switching modes keeps you signed in.
+ */
+export const NONCE_COOKIE = process.env.NETWORK === "base-sepolia" ? "stackr_nonce_sepolia" : "stackr_nonce";
 
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const NONCE_TTL_SECONDS = 5 * 60;
