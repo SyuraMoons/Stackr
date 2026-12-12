@@ -43,7 +43,8 @@ In code: the published value (Coinbase token list) and the Aerodrome pool price 
 
 Not yet checked against the real world:
 
-- One real funded swap has never been run. Run `scripts/swap-test.ts` first ([BUILD_PLAN.md](BUILD_PLAN.md), phase 4).
+- No real funded swap has run on mainnet yet. Run `scripts/swap-test.ts` first ([BUILD_PLAN.md](BUILD_PLAN.md), phase 4). On Base Sepolia, through the mock router at live mainnet prices, a gap-agent buy, a gap-agent sell and a research-agent exit sell have filled.
+- A worker started before a code change keeps running the old rules: `tsx` does not reload. Restart `npm run dev` (or `dev:both`) after pulling, and always before funding a mainnet wallet.
 - The research agent's figures have been tested against synthetic filings, not yet against live SEC and Tiingo data. Run `npm run research:report` with real keys and compare the figures with the latest 10-Q before trusting a score.
 - The research agent ships NVDAc only. TSLAc and AAPLc are registered but off until NVDAc reconciles (`RESEARCH_SYMBOLS`).
 
@@ -61,6 +62,18 @@ npm run dev
 ```
 
 `npm run dev` starts the page and the worker on your machine. The worker ticks every `TICK_MS` (default 5 minutes). `npm run tick` runs one pass and exits.
+
+Two modes, each its own server, worker and database:
+
+| | Mainnet | Testnet |
+|---|---|---|
+| Start | `npm run dev` (port 3000) | `npm run dev:sepolia` (port 3001) |
+| Chain and money | Base, real USDC | Base Sepolia, test USDC |
+| Trades | Aerodrome pools | Mock router at the live mainnet price (`npm run testnet deploy` sets it up and writes `.env.sepolia`) |
+| Hours | NYSE regular session only | Any hour |
+| Database | `data/stackr.sqlite` | `data/stackr-sepolia.sqlite` |
+
+`npm run dev:both` starts both. The nav shows MAINNET or TESTNET, and its switch link opens the same page on the other server. Testnet pages also carry an amber banner.
 
 Keys: the price reads use public endpoints. Agent wallets need CDP keys (`CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `CDP_WALLET_SECRET`). The research agent needs `SEC_USER_AGENT` (SEC EDGAR requires a descriptive User-Agent with a contact you choose), `TIINGO_API_KEY` (free, daily candles), and `OPENROUTER_API_KEY` (event classification and the note; without it sentiment is unknown, which blocks a new buy). Keys go in `.env.local`, never in git.
 

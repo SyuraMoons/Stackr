@@ -2,21 +2,29 @@
   "name": "stackr",
   "version": "0.0.1",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "dev:sepolia": "NEXT_DIST_DIR=.next-sepolia node --env-file=.env.sepolia scripts/dev.mjs",
+    "dev:both": "node scripts/dev-both.mjs",
+    "testnet": "tsx scripts/testnet.ts",
     "build": "next build",
-    "start": "next start",
+    "start": "node scripts/start.mjs",
     "tick": "tsx worker/tick.ts",
-    "test": "tsx --test lib/config.test.ts lib/rule.test.ts lib/marketHours.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/fund.test.ts lib/sessions.test.ts lib/session.test.ts lib/guard.test.ts lib/eligibility.test.ts lib/swap.test.ts lib/runAgent.test.ts lib/deposits.test.ts lib/treasury.test.ts lib/research/indicators.test.ts lib/research/facts.test.ts lib/research/score.test.ts lib/research/decide.test.ts lib/research/llm.test.ts lib/research/candles.test.ts lib/research/edgar.test.ts lib/research/runResearch.test.ts lib/research/events.test.ts lib/research/report.test.ts",
+    "test": "tsx --test lib/config.test.ts lib/rule.test.ts lib/marketHours.test.ts lib/mode.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/fund.test.ts lib/sessions.test.ts lib/session.test.ts lib/guard.test.ts lib/eligibility.test.ts lib/swap.test.ts lib/runAgent.test.ts lib/deposits.test.ts lib/treasury.test.ts lib/research/indicators.test.ts lib/research/facts.test.ts lib/research/score.test.ts lib/research/decide.test.ts lib/research/llm.test.ts lib/research/candles.test.ts lib/research/edgar.test.ts lib/research/runResearch.test.ts lib/research/events.test.ts lib/research/report.test.ts",
     "typecheck": "tsc --noEmit",
     "research:report": "tsx scripts/research-report.ts"
   },
   "dependencies": {
     "@coinbase/cdp-sdk": "^1.64.0",
     "geoip-lite": "^1.4.10",
+    "lightweight-charts": "^5.4.0",
     "next": "^15.5.6",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
+    "tsx": "^4.20.5",
     "viem": "^2.38.3"
   },
   "devDependencies": {
@@ -24,7 +32,6 @@
     "@types/node": "^22.19.0",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
-    "tsx": "^4.20.5",
     "typescript": "^5.9.2"
   }
 }
