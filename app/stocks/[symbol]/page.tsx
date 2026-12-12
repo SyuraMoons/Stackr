@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
-import { MarketTable, StockHeading, UnknownSymbol } from "@/components/record";
+import { MarketChecks } from "@/components/market-checks";
+import { MarketCards } from "@/components/markets";
+import { StockHeading, UnknownSymbol } from "@/components/record";
 import { RequireSession } from "@/components/session";
+import { OrderBook } from "@/components/order-book";
+import { StockChart } from "@/components/stock-chart";
 import { AgentBook } from "@/components/treasury";
 import { loadConfig } from "@/lib/config";
 import { latestPerSymbol } from "@/lib/db";
@@ -45,19 +49,20 @@ export default async function StockPage({ params }: PageProps) {
   if (latestRow) latest.set(symbol, latestRow);
 
   return (
-    <main>
+    <main className="page-stack">
       <StockHeading symbol={symbol} />
-      {error ? null : (
-        <MarketTable
-          symbols={[symbol]}
-          latest={latest}
-          poolUnwired={poolUnwired}
-          minGapBps={config.minGapBps}
-          linkNames={false}
-        />
+      <div className="stock-trade-grid">
+        <StockChart symbol={symbol} />
+        <OrderBook symbol={symbol} />
+      </div>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : (
+        <MarketCards symbols={[symbol]} latest={latest} poolUnwired={poolUnwired} minGapBps={config.minGapBps} link={false} />
       )}
+      <MarketChecks symbol={symbol} minGapBps={config.minGapBps} />
       <RequireSession>
-        <div className="books">
+        <div className="books-grid">
           <AgentBook agent="gap" symbol={symbol} />
           <AgentBook agent="research" symbol={symbol} />
         </div>
