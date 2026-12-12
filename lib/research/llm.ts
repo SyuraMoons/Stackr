@@ -11,9 +11,12 @@ export type LlmConfig = {
   model: string;
   fetch?: typeof fetch;
   baseUrl?: string;
+  /** Which gateway answers. OpenRouter is the default. */
+  provider?: "openrouter" | "bankr";
 };
 
-const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+export const BANKR_ENDPOINT = "https://llm.bankr.bot/v1/chat/completions";
 
 export type EventClassification = {
   /** Short stable slug for the event, so two writeups of it count once. */
@@ -30,8 +33,9 @@ export type EventClassification = {
 };
 
 async function complete(config: LlmConfig, messages: { role: "system" | "user"; content: string }[], json: boolean, maxTokens: number): Promise<string> {
-  if (!config.apiKey) throw new Error("OPENROUTER_API_KEY is not set.");
-  const response = await (config.fetch ?? fetch)(config.baseUrl ?? ENDPOINT, {
+  if (!config.apiKey) throw new Error("No model key is set (BANKR_API_KEY or OPENROUTER_API_KEY).");
+  const bankr = config.provider === "bankr";
+  const response = await (config.fetch ?? fetch)(config.baseUrl ?? (bankr ? BANKR_ENDPOINT : OPENROUTER_ENDPOINT), {
     method: "POST",
     headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -39,11 +43,12 @@ async function complete(config: LlmConfig, messages: { role: "system" | "user"; 
       messages,
       temperature: 0,
       max_tokens: maxTokens,
-      ...(json ? { response_format: { type: "json_object" } } : {}),
+      // Bankr does not document response_format. The strict parser reads JSON from plain text instead.
+      ...(json && !bankr ? { response_format: { type: "json_object" } } : {}),
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  if (!response.ok) throw new Error(`OpenRouter returned ${response.status}.`);
+  if (!response.ok) throw new Error(`${bankr ? "Bankr LLM Gateway" : "OpenRouter"} returned ${response.status}.`);
   const body = (await response.json()) as { choices?: { message?: { content?: unknown } }[] };
   const content = body.choices?.[0]?.message?.content;
   if (typeof content !== "string" || content.trim() === "") throw new Error("The model returned no content.");

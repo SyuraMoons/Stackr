@@ -5,7 +5,7 @@ import { loadCompanyFacts, type EdgarDeps } from "./edgar";
 import { loadSentiment } from "./events";
 import { extractFundamentals } from "./facts";
 import { technicalsFrom } from "./indicators";
-import type { LlmConfig } from "./llm";
+import { BANKR_ENDPOINT, type LlmConfig } from "./llm";
 import { buildReport, type ResearchReportData } from "./score";
 
 export type ReportDeps = { fetch?: typeof fetch; now?: () => number };
@@ -15,7 +15,11 @@ export function edgarDeps(config: Config, deps: ReportDeps = {}): EdgarDeps {
 }
 
 export function llmConfig(config: Config, deps: ReportDeps = {}): LlmConfig {
-  return { apiKey: config.openrouterApiKey, model: config.openrouterModel, fetch: deps.fetch };
+  // Bankr's LLM Gateway serves the model calls when its key is set. It never touches a swap or a wallet.
+  if (config.bankrApiKey) {
+    return { apiKey: config.bankrApiKey, model: config.bankrModel, provider: "bankr", baseUrl: BANKR_ENDPOINT, fetch: deps.fetch };
+  }
+  return { apiKey: config.openrouterApiKey, model: config.openrouterModel, provider: "openrouter", fetch: deps.fetch };
 }
 
 /** The close on or before a date, from sorted candles. */

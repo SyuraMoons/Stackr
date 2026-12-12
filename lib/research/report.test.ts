@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadConfig } from "../config.ts";
-import { researchReport } from "./report.ts";
+import { llmConfig, researchReport } from "./report.ts";
 import { companyFacts } from "./testing.ts";
 
 const path = join(mkdtempSync(join(tmpdir(), "stackr-report-")), "test.sqlite");
@@ -62,4 +62,15 @@ test("with no SEC User-Agent and nothing cached, it throws and does not score", 
   // TSLA's facts were never fetched in this file, so the cache cannot answer for them.
   const noAgent = loadConfig({ NODE_ENV: "test", DATABASE_PATH: path, TIINGO_API_KEY: "k" });
   await assert.rejects(researchReport("TSLAc", noAgent, { fetch: fetchStub, now: () => NOW }), /SEC_USER_AGENT/);
+});
+
+test("Bankr serves the model calls when its key is set, and OpenRouter otherwise", () => {
+  const base = loadConfig({ NODE_ENV: "test", DATABASE_PATH: path });
+  const bankr = llmConfig({ ...base, bankrApiKey: "bk_x", openrouterApiKey: "or_x" });
+  assert.equal(bankr.provider, "bankr");
+  assert.equal(bankr.baseUrl, "https://llm.bankr.bot/v1/chat/completions");
+  assert.equal(bankr.model, "claude-haiku-5.5");
+  const router = llmConfig({ ...base, bankrApiKey: null, openrouterApiKey: "or_x" });
+  assert.equal(router.provider, "openrouter");
+  assert.equal(router.baseUrl, undefined);
 });

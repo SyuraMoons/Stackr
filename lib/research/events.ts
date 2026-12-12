@@ -58,7 +58,7 @@ export async function loadSentiment(
         adverse: result.adverse,
         resolves: result.resolves,
         summary: result.summary,
-        model: deps.llm.model,
+        model: deps.llm.provider === "bankr" ? `bankr/${deps.llm.model}` : deps.llm.model,
       });
     }
     return { events: read(), openEvents: readOpen(), searchOk: true, error: null };
