@@ -41,7 +41,7 @@ export async function readMarket(config: Config, nowMs: number = Date.now()): Pr
   return snapshots;
 }
 
-async function readSymbol(config: Config, symbol: string, nowMs: number): Promise<MarketSnapshot> {
+export async function readSymbol(config: Config, symbol: string, nowMs: number): Promise<MarketSnapshot> {
   let published: number | null = null;
   let updatedAt: string | null = null;
   let contractAddress: string | null = null;

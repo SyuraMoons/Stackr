@@ -8,6 +8,9 @@ import { useSession } from "@/components/session";
 import { StockTag } from "@/components/stock-icons";
 import type { Position } from "@/lib/positions";
 
+/** The most swaps tried for one stock. A position that needs more stops here and says so. */
+const MAX_SWAPS_PER_STOCK = 20;
+
 /** The route keeps this much ETH when ETH is withdrawn as "all", so the send can pay its own gas. Custom ETH is capped the same. */
 const ETH_GAS_RESERVE = 20_000_000_000_000n;
 /** Same as lib/network, copied so this client file does not pull in the pool reader. */
@@ -64,6 +67,7 @@ export function WithdrawPanel({
   hidden = false,
   positions = [],
   tokens = [],
+  maxTradeUsd = 25,
 }: {
   agent: "gap" | "research";
   wallet: WithdrawBalances;
@@ -77,11 +81,14 @@ export function WithdrawPanel({
   positions?: Position[];
   /** Each stock token's contract. */
   tokens?: { symbol: string; address: string }[];
+  /** The most one swap may move, so a sale can say how many swaps it takes. */
+  maxTradeUsd?: number;
 }) {
   const { addToken } = useSession();
   const [sentStocks, setSentStocks] = useState<string[]>([]);
   const [addNote, setAddNote] = useState<string | null>(null);
   const [mode, setMode] = useState<"all" | "custom">("all");
+  const [receive, setReceive] = useState<"tokens" | "usdc">("tokens");
   const [keepGas, setKeepGas] = useState(false);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -101,11 +108,23 @@ export function WithdrawPanel({
     return bits.filter(Boolean).join(" · ");
   };
   const anyStock = assets.some((asset) => isStock(asset.symbol));
+  const asUsdc = mode === "all" && receive === "usdc" && anyStock;
+  const stockNames = assets.filter((asset) => isStock(asset.symbol)).map((asset) => asset.symbol).join(", ");
+  const saleNote = (symbol: string) => {
+    const value = positionOf(symbol)?.value ?? null;
+    if (value === null) return "sold at the pool price, in swaps of up to " + formatUsd(maxTradeUsd);
+    const swaps = Math.max(1, Math.ceil(value / maxTradeUsd));
+    return `sold for about ${formatUsd(value)}, in ${swaps} ${swaps === 1 ? "swap" : "swaps"} of up to ${formatUsd(maxTradeUsd)}`;
+  };
 
   async function send() {
     setError(null);
     let plan: { asset: Asset; amount: string }[];
-    if (mode === "all") {
+    if (asUsdc) {
+      // Stocks are sold first, so the USDC to send is whatever the wallet holds after the sales.
+      const usdc: Asset = { symbol: "USDC", label: "USDC", decimals: USDC_DECIMALS, held: 0n, max: 0n, heldText: "0" };
+      plan = [usdc, ...assets.filter((asset) => asset.symbol === "ETH" && !keepGas)].map((asset) => ({ asset, amount: "all" }));
+    } else if (mode === "all") {
       plan = assets.filter((asset) => !(keepGas && asset.symbol === "ETH")).map((asset) => ({ asset, amount: "all" }));
     } else {
       plan = [];
@@ -131,6 +150,46 @@ export function WithdrawPanel({
     setConfirmAgain(false);
     const sent: string[] = [];
     try {
+      if (asUsdc) {
+        let soldAny = false;
+        for (const stock of assets.filter((asset) => isStock(asset.symbol))) {
+          let remaining = stock.held;
+          for (let swap = 1; remaining > 0n; swap++) {
+            if (swap > MAX_SWAPS_PER_STOCK) {
+              setError(`${stock.symbol}: stopped after ${MAX_SWAPS_PER_STOCK} swaps with some still unsold. Nothing was withdrawn. Press Withdraw again to continue selling.`);
+              return;
+            }
+            setStep(`Selling ${stock.symbol}: swap ${swap}.`);
+            const response = await fetch(`/api/wallets/${agent}/cash-out`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ symbol: stock.symbol }),
+            });
+            if (!response.ok) {
+              const message = await readError(response);
+              const maybe = response.status === 502 ? message.match(/0x[0-9a-fA-F]{64}/)?.[0] : undefined;
+              if (maybe) {
+                sent.push(maybe);
+                setPending(maybe);
+              }
+              setError(
+                `${stock.symbol}: ${message} Nothing was withdrawn.${soldAny ? " What was already sold stays in the agent wallet as USDC." : ""} You can choose Tokens to withdraw the rest as tokens.`,
+              );
+              return;
+            }
+            const done = (await response.json()) as { txHash: string; remaining: string };
+            sent.push(done.txHash);
+            soldAny = true;
+            const left = BigInt(done.remaining);
+            // A sale that leaves the balance as it was would loop forever.
+            if (left >= remaining) {
+              setError(`${stock.symbol}: the sale did not reduce the balance. Nothing was withdrawn.`);
+              return;
+            }
+            remaining = left;
+          }
+        }
+      }
       for (const { asset, amount } of plan) {
         setStep(`Sending ${asset.symbol} to your wallet.`);
         const response = await fetch(`/api/wallets/${agent}/withdraw`, {
@@ -155,7 +214,7 @@ export function WithdrawPanel({
     } catch {
       // The connection can drop after the server has already sent, so the next send asks first here too.
       setPending(UNKNOWN);
-      setError("Could not reach the server. The withdrawal may still have gone out: check your wallet's activity before trying again.");
+      setError("Could not reach the server. The last step may still have gone through: check the agent wallet and your wallet's activity before trying again.");
     } finally {
       // Append, so a link marked not confirmed stays visible after "Withdraw again anyway".
       setHashes((current) => [...current, ...sent.filter((hash) => !current.includes(hash))]);
@@ -203,6 +262,19 @@ export function WithdrawPanel({
             </label>
           </div>
 
+          {mode === "all" && anyStock ? (
+            <div className="segmented" role="radiogroup" aria-label="Stocks come back as">
+              <label className={receive === "tokens" ? "seg-on" : ""}>
+                <input type="radio" name={`receive-${agent}`} checked={receive === "tokens"} onChange={() => setReceive("tokens")} disabled={sending} />
+                Stocks as tokens
+              </label>
+              <label className={receive === "usdc" ? "seg-on" : ""}>
+                <input type="radio" name={`receive-${agent}`} checked={receive === "usdc"} onChange={() => setReceive("usdc")} disabled={sending} />
+                All as USDC
+              </label>
+            </div>
+          ) : null}
+
           {mode === "all" ? (
             <>
               <ul className="sheet-list">
@@ -213,11 +285,12 @@ export function WithdrawPanel({
                       <span>
                         {isStock(asset.symbol) ? <StockTag symbol={asset.symbol} /> : asset.label}
                         {isStock(asset.symbol) ? <span className="soft sheet-sub">{stockNote(asset.symbol)}</span> : null}
-                        {isStock(asset.symbol) && contractOf(asset.symbol) ? (
+                        {isStock(asset.symbol) && asUsdc ? <span className="soft sheet-sub">Will be {saleNote(asset.symbol)}</span> : null}
+                        {isStock(asset.symbol) && !asUsdc && contractOf(asset.symbol) ? (
                           <span className="soft sheet-sub">Token contract <span className="num">{truncateAddress(contractOf(asset.symbol) as string)}</span></span>
                         ) : null}
                       </span>
-                      <span className="num">{asset.symbol === "ETH" ? `about ${asset.heldText}` : isStock(asset.symbol) ? `${asset.heldText} tokens` : asset.heldText}</span>
+                      <span className="num">{asset.symbol === "ETH" ? `about ${asset.heldText}` : isStock(asset.symbol) ? `${asset.heldText} tokens${asUsdc ? " → USDC" : ""}` : asset.heldText}</span>
                     </li>
                   ))}
               </ul>
@@ -260,9 +333,15 @@ export function WithdrawPanel({
             </div>
           )}
 
-          {anyStock ? (
+          {asUsdc ? (
             <p className="soft">
-              Stocks come back as their tokens, not as USDC. Nothing is sold. The agent&apos;s shares of {assets.filter((asset) => isStock(asset.symbol)).map((asset) => asset.symbol).join(", ")} arrive in your wallet as the same tokens.
+              The agent sells {stockNames} for USDC first, then sends all the USDC to you. A sale cannot be undone, and each swap may get slightly less than the pool price, within the agent's slippage limit. If a sale is refused, nothing is withdrawn and you can choose tokens instead.
+            </p>
+          ) : anyStock ? (
+            <p className="soft">
+              {mode === "all"
+                ? `Stocks come back as their tokens, not as USDC. Nothing is sold. The agent's shares of ${stockNames} arrive in your wallet as the same tokens.`
+                : `Choosing amounts sends stocks as their tokens. Nothing is sold. To get USDC for them, choose Everything, then All as USDC.`}
             </p>
           ) : null}
           <p className="soft">
@@ -270,7 +349,7 @@ export function WithdrawPanel({
           </p>
           <p className="sheet-actions">
             <button type="submit" className="action" disabled={sending}>
-              {sending ? "Withdrawing…" : confirmAgain ? "Withdraw again anyway" : "Withdraw to my wallet"}
+              {sending ? "Withdrawing…" : confirmAgain ? "Withdraw again anyway" : asUsdc ? "Sell and withdraw USDC" : "Withdraw to my wallet"}
             </button>
             {confirmAgain ? (
               <button type="button" className="text-button" onClick={() => setConfirmAgain(false)}>
