@@ -4,7 +4,7 @@
 
 Base Stocks Maxxing Season · Track: **Agentic Stock Finance** · Partner: **Bankr** (LLM Gateway)
 
-> Demo video: _add link_ · X post: _add link_ · Live app: _add link_
+> [Demo video and X post](https://x.com/SyuraMoons/status/2131814861210563060) · Live app: not deployed, run it locally (see Run it locally below)
 
 You sign in with a Base wallet, fund an agent with USDC (plus a little ETH for gas), and it trades tokenized stocks (NVDAc, TSLAc, AAPLc) from its own wallet to build your treasury. Code makes every trade decision. The rule is fixed before the swap, the decision is written down before the swap, and a small pure function checks every transaction before the server signs it. A language model reads filings and writes notes; it never picks the trade. Each treasury is scored against simply buying the same stocks and holding them, and the page says so when holding wins.
 
@@ -68,7 +68,7 @@ The server holds the keys that sign for the agent wallets. That is custody, and 
 - **Token policy:** a trade is refused when the token has `paused_features` set or `isAuthorized` returns false, and every swap is simulated before it's sent.
 - **Eligibility:** US persons, US territories included, are refused before any agent wallet is created (self-attestation plus an offline GeoIP check). The refusal sticks to the address, and in production wallet creation fails closed when the country is unknown.
 - **Sign-in:** SIWE through viem's `verifySiweMessage`, so smart-wallet signatures work too. It uses a single-use 5-minute nonce, a same-origin check and an HttpOnly HMAC-signed cookie.
-- **Withdrawals:** only to the wallet that signed in, whenever the agent isn't mid-trade. They need a little ETH in the agent wallet for gas. By default stock comes back as its token and nothing is sold. Choose "All as USDC" and, with the agent stopped, it sells each stock through its own pool first (in swaps of up to `MAX_TRADE_USD`, within `MAX_SLIPPAGE_BPS`, refused if the pool pays over 3% below the published value), then sends all the USDC. The sales show in history and positions. A token transfer is simulated first, so a policy block costs no gas. The panel shows each token's shares, value and contract, and can add the token to your wallet.
+- **Withdrawals:** only to the wallet that signed in, once the agent is stopped. They need a little ETH in the agent wallet for gas. By default stock comes back as its token and nothing is sold. Choose "All as USDC" and, with the agent stopped, it sells each stock through its own pool first (in swaps of up to `MAX_TRADE_USD`, within `MAX_SLIPPAGE_BPS`, refused if the pool pays over 3% below the published value), then sends all the USDC. The sales show in history and positions. A token transfer is simulated first, so a policy block costs no gas. The panel shows each token's shares, value and contract, and can add the token to your wallet.
 - **Positions:** each stock held shows shares, average cost, price, value and profit or loss, from the recorded fills. When the log can't account for a balance, the cost shows as not known instead of a guess.
 - **Operations:**
   - A per-wallet lock, so overlapping ticks can't trade the same wallet.
@@ -92,7 +92,7 @@ All three receipts have status success. They were recorded in an earlier testnet
 
 **Refusals on record.** The mainnet worker logs a decision for every watched stock on every tick. The current log is all refusals, mostly `outside US market hours: weekend`. On weekdays the rest are `gap is inside the cost` and feed timeouts. That is the rule working, and the page shows each one.
 
-**Tests.** `npm test` passes 280 of 280, covering the guard, the gap rule, scoring bands, indicators, XBRL parsing, market hours, eligibility, sessions, swaps, deposits, the treasury maths and the model-call caps. `npm run typecheck` is clean.
+**Tests.** `npm test` passes 302 of 302, covering the guard, the gap rule, scoring bands, indicators, XBRL parsing, market hours, eligibility, sessions, swaps, deposits, the treasury maths and the model-call caps. `npm run typecheck` is clean.
 
 **Mainnet.** The production swap calldata, with the Builder Code suffix, passes the guard and simulates cleanly through the Aerodrome Metarouter for NVDAc, TSLAc and AAPLc. This was checked by hand with `eth_call` and state overrides, with no funds spent (see [BUILD_PLAN.md](BUILD_PLAN.md), phase 4). A funded round trip uses `scripts/swap-test.ts … --path direct` from a separate test wallet, with the agent's calldata builder and guard check. Its hash goes here once it has run.
 
@@ -123,7 +123,7 @@ The research agent's model calls go through the **Bankr LLM Gateway** (`llm.bank
 3. Import the token in MetaMask: address `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, symbol `USDC`, decimals `6`. This is the USDC the testnet app uses.
 4. Open the testnet app, sign in, confirm you are not a US person, and pick an agent. Send USDC **and about 0.0005 ETH** to the agent wallet it shows you. Without ETH every trade is refused with `No ETH in the wallet for gas`.
 5. Press **Run now**, or wait for the timer. Testnet trades at any hour, so you'll see a decision, and a swap when the rule fires.
-6. Withdraw whenever the agent isn't mid-trade. It goes back to the wallet you signed in with.
+6. Withdraw once the agent is stopped. It goes back to the wallet you signed in with.
 
 The testnet stocks are mock tokens. A mock router fills them at the live mainnet pool price, and the agents compare that price with the live mainnet NAV, so they apply the same rules to real prices. Testnet skips only the market-hours and staleness checks.
 
