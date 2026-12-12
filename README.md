@@ -16,10 +16,27 @@ You sign in with a Base wallet, fund an agent with USDC (plus a little ETH for g
 |---|---|
 | **Real money, real wallets** | Each visitor gets their own agent wallet per agent (Coinbase Developer Platform server wallets). Nothing is pooled. It is not paper trading and it does not just hand you calldata to sign. |
 | **Rules decide, the model only classifies** | Both agents decide in deterministic TypeScript. The model's one input is a strictly parsed, clamped classification of each SEC 8-K (−2 to +2, plus an adverse flag) that feeds the 15% sentiment score and the adverse-event gate. It can't override a failed gate, raise a cap or touch a wallet, and it writes its note *after* the decision. |
-| **A guard before every signature** | `lib/guard.ts` is a pure function (no network, no clock, no config reads). It allows three kinds of transaction and refuses everything else. Every signature, withdrawals included, goes through one entry point (`sendGuarded` in `lib/cdp.ts`), which also refuses if the signing account isn't the wallet the guard checked. |
+| **A guard before every signature** | [`lib/guard.ts`](lib/guard.ts) is a pure function (no network, no clock, no config reads). It allows three kinds of transaction and refuses everything else. Every signature, withdrawals included, goes through one entry point (`sendGuarded` in [`lib/cdp.ts`](lib/cdp.ts)), which also refuses if the signing account isn't the wallet the guard checked. |
 | **Written before the swap** | Every decision is a database row before any transaction is sent, so a refusal can't be hidden. A fill is recorded only from a confirmed receipt, with amounts read from the Transfer logs. |
 | **Scored against holding** | Shares held, USDC left and what was withdrawn, compared with putting each deposit into the same names in equal parts at the NAV on the day it arrived. New money doesn't inflate the result, and a missing price hides the figure instead of guessing it. |
 | **Refusals are the honest result** | A printed gap is not a profit. Most ticks are refusals, each with its reason, and they're all shown. |
+
+## Judge's guide: claim → code
+
+| Claim | Where to read it |
+|---|---|
+| Agents trade real tokenized stocks from their own wallets | [`lib/runAgent.ts`](lib/runAgent.ts) (decision row first, then swap, fill from the receipt), [`lib/swap.ts`](lib/swap.ts) (Metarouter calldata + Builder Code), [`lib/cdp.ts`](lib/cdp.ts) (CDP wallets, `sendGuarded`) |
+| The server cannot sign anything outside the allow-list | [`lib/guard.ts`](lib/guard.ts), tested in [`lib/guard.test.ts`](lib/guard.test.ts) |
+| Gap agent: pool price vs published NAV | [`lib/rule.ts`](lib/rule.ts), [`lib/rule.test.ts`](lib/rule.test.ts) |
+| Research agent: IDS score, gates, exit rule | [`lib/research/score.ts`](lib/research/score.ts), [`lib/research/decide.ts`](lib/research/decide.ts), [`lib/research/indicators.ts`](lib/research/indicators.ts), [`lib/research/facts.ts`](lib/research/facts.ts) |
+| The model only classifies 8-Ks, never trades | [`lib/research/events.ts`](lib/research/events.ts), [`lib/research/llm.ts`](lib/research/llm.ts) (strict parse, clamp, Bankr Gateway with OpenRouter fallback) |
+| Scored against buy-and-hold | [`lib/treasury.ts`](lib/treasury.ts), [`lib/positions.ts`](lib/positions.ts) |
+| Withdrawals go only to the owner; "All as USDC" sells first | [`app/api/wallets/[agent]/withdraw/route.ts`](app/api/wallets/%5Bagent%5D/withdraw/route.ts), [`app/api/wallets/[agent]/cash-out/route.ts`](app/api/wallets/%5Bagent%5D/cash-out/route.ts), [`lib/cashOut.ts`](lib/cashOut.ts) |
+| US users are refused before a wallet exists | [`lib/eligibility.ts`](lib/eligibility.ts), [`lib/country.ts`](lib/country.ts) |
+| Sign-in is SIWE with a signed session cookie | [`lib/session.ts`](lib/session.ts), [`app/api/auth/`](app/api/auth) |
+| NYSE hours and a stale-NAV block | [`lib/marketHours.ts`](lib/marketHours.ts) |
+| Every funded wallet is ticked on a timer | [`worker/tick.ts`](worker/tick.ts), [`worker/index.ts`](worker/index.ts) |
+| Testnet runs the same rules on mock tokens | [`contracts/src/`](contracts/src), [`lib/testnet.ts`](lib/testnet.ts) |
 
 ## Two agents, two ways to earn
 
@@ -53,7 +70,7 @@ flowchart LR
 
 The server holds the keys that sign for the agent wallets. That is custody, and the app tells you so before you deposit. So the limits live in code, not in a prompt:
 
-- **Signing guard** (`lib/guard.ts`, pure and tested). It allows only:
+- **Signing guard** ([`lib/guard.ts`](lib/guard.ts), pure and tested). It allows only:
   1. a transfer of USDC, a watched token or ETH **to the wallet's owner** (a withdrawal);
   2. an approve of USDC or a watched token **to the router, inside the cap**;
   3. one single-pool exact-input swap through the router's `execute`, **between USDC and a watched token's own pool, inside the cap and slippage, paid by and delivered back to the agent wallet**.
@@ -64,7 +81,7 @@ The server holds the keys that sign for the agent wallets. That is custody, and 
   - `MAX_SLIPPAGE_BPS`: default 1%, enforced onchain through `minAmountOut`. Each trade uses the smaller of this and the gap being chased.
   - `MAX_POSITION_USD` (gap agent): default 100 USDC a stock, counting the larger of market value and net USDC paid, so a falling price doesn't free room to buy more.
   - The research agent never adds to an open position, so it holds at most one trade's worth per name.
-- **Freshness:** on mainnet the NAV counts as current only during the NYSE regular session, 15 minutes after the open to the close, with the holiday and early-close calendar (`lib/marketHours.ts`). Outside it every decision refuses with `outside US market hours`. A stale or missing NAV blocks a trade.
+- **Freshness:** on mainnet the NAV counts as current only during the NYSE regular session, 15 minutes after the open to the close, with the holiday and early-close calendar ([`lib/marketHours.ts`](lib/marketHours.ts)). Outside it every decision refuses with `outside US market hours`. A stale or missing NAV blocks a trade.
 - **Token policy:** a trade is refused when the token has `paused_features` set or `isAuthorized` returns false, and every swap is simulated before it's sent.
 - **Eligibility:** US persons, US territories included, are refused before any agent wallet is created (self-attestation plus an offline GeoIP check). The refusal sticks to the address, and in production wallet creation fails closed when the country is unknown.
 - **Sign-in:** SIWE through viem's `verifySiweMessage`, so smart-wallet signatures work too. It uses a single-use 5-minute nonce, a same-origin check and an HttpOnly HMAC-signed cookie.
@@ -98,7 +115,7 @@ All three receipts have status success. They were recorded in an earlier testnet
 
 ## Built on Base
 
-- **Tokenized stocks (B20).** NAV comes from Coinbase's public token list. Shares are shown with `balanceOfUI` and `uiMultiplier`. Each token is pinned to a fixed contract address for signing (`lib/pool.ts`).
+- **Tokenized stocks (B20).** NAV comes from Coinbase's public token list. Shares are shown with `balanceOfUI` and `uiMultiplier`. Each token is pinned to a fixed contract address for signing ([`lib/pool.ts`](lib/pool.ts)).
 - **Aerodrome Metarouter** (`0x0fEf9e88A7b76BCDBF451780C6774FE32965Ee98`). We found by reading the chain that the stock pools sit on factory `0x9CB2…`, which none of the routers in Aerodrome's Slipstream README reach. This is the one router we found that does. See [BUILD_PLAN.md](BUILD_PLAN.md), phase 4.
 - **Builder Code `bc_f1n8xtdo` (ERC-8021).** It's on every swap and approve an agent sends. You can verify it on Basescan (the input ends in the `8021` marker) or at builder-code-checker.vercel.app.
 - **Coinbase Developer Platform** server wallets, one per visitor per agent.
@@ -161,16 +178,16 @@ Price reads use public endpoints.
 
 | Path | What it is |
 |---|---|
-| `lib/guard.ts` | The signing guard: pure, with the allow-list above |
-| `lib/rule.ts` | The gap agent's rule |
-| `lib/research/` | Research agent: `facts` (XBRL), `indicators`, `score`, `decide`, `events` (8-Ks), `llm`, `runResearch` |
-| `lib/runAgent.ts` | Write-before-swap execution, wallet lock and holdings, shared by both agents |
-| `lib/swap.ts` | Metarouter calldata plus the Builder Code suffix |
-| `lib/treasury.ts`, `lib/deposits.ts` | Treasury against buy-and-hold, and deposit scanning |
-| `lib/eligibility.ts`, `lib/session.ts` | US check and signed-message sign-in |
+| [`lib/guard.ts`](lib/guard.ts) | The signing guard: pure, with the allow-list above |
+| [`lib/rule.ts`](lib/rule.ts) | The gap agent's rule |
+| [`lib/research/`](lib/research/) | Research agent: `facts` (XBRL), `indicators`, `score`, `decide`, `events` (8-Ks), `llm`, `runResearch` |
+| [`lib/runAgent.ts`](lib/runAgent.ts) | Write-before-swap execution, wallet lock and holdings, shared by both agents |
+| [`lib/swap.ts`](lib/swap.ts) | Metarouter calldata plus the Builder Code suffix |
+| [`lib/treasury.ts`](lib/treasury.ts), [`lib/deposits.ts`](lib/deposits.ts) | Treasury against buy-and-hold, and deposit scanning |
+| [`lib/eligibility.ts`](lib/eligibility.ts), [`lib/session.ts`](lib/session.ts) | US check and signed-message sign-in |
 | `worker/` | The timer that ticks every funded agent wallet |
-| `contracts/src/` | Mock stock token and mock Metarouter, for testnet only |
-| `scripts/swap-test.ts` | A manual mainnet swap, capped by `SWAP_TEST_MAX_USD` |
+| [`contracts/src/`](contracts/src/) | Mock stock token and mock Metarouter, for testnet only |
+| [`scripts/swap-test.ts`](scripts/swap-test.ts) | A manual mainnet swap, capped by `SWAP_TEST_MAX_USD` |
 | `app/` | Landing, dashboard, markets, stock pages and the agent treasury page |
 
 ## What it does not do
