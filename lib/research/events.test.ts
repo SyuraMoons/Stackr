@@ -110,3 +110,11 @@ test("a later filing that resolves an open adverse event is classified after it,
   const closed = result.openEvents.find((event) => event.eventKey === "subpoena-closed");
   assert.deepEqual(closed?.resolves, ["sec-subpoena"], "an invented key is dropped");
 });
+
+test("past the daily ceiling a new filing is not sent to the model, and sentiment is unknown", async () => {
+  const w = world([{ accession: "0001-26-000099", date: "2026-05-19", form: "8-K", items: "8.01" }], () => answer());
+  const result = await loadSentiment("ZZZ", "1000099", { ...w.deps, dailyLimit: 0 });
+  assert.equal(result.searchOk, false);
+  assert.match(result.error ?? "", /daily model call limit/);
+  assert.equal(w.calls.llm, 0);
+});

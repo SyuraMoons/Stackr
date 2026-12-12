@@ -13,7 +13,14 @@ export type LlmConfig = {
   baseUrl?: string;
   /** Which gateway answers. OpenRouter is the default. */
   provider?: "openrouter" | "bankr";
+  /** Tried when this gateway fails, e.g. Bankr with no credits (402) falls back to OpenRouter. */
+  fallback?: LlmConfig;
 };
+
+/** The model label stored with a result, naming the gateway that actually answered. */
+export function modelLabel(config: LlmConfig): string {
+  return config.provider === "bankr" ? `bankr/${config.model}` : config.model;
+}
 
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 export const BANKR_ENDPOINT = "https://llm.bankr.bot/v1/chat/completions";
@@ -30,9 +37,23 @@ export type EventClassification = {
   /** Keys of earlier open adverse events this filing resolves. */
   resolves: string[];
   summary: string;
+  /** Which gateway and model answered, as modelLabel gives it. */
+  model: string;
 };
 
-async function complete(config: LlmConfig, messages: { role: "system" | "user"; content: string }[], json: boolean, maxTokens: number): Promise<string> {
+type Message = { role: "system" | "user"; content: string };
+
+/** Ask the configured gateway, then its fallback if it fails. Returns the answer and who gave it. */
+async function ask(config: LlmConfig, messages: Message[], json: boolean, maxTokens: number): Promise<{ content: string; model: string }> {
+  try {
+    return { content: await complete(config, messages, json, maxTokens), model: modelLabel(config) };
+  } catch (error) {
+    if (!config.fallback?.apiKey) throw error;
+    return { content: await complete(config.fallback, messages, json, maxTokens), model: modelLabel(config.fallback) };
+  }
+}
+
+async function complete(config: LlmConfig, messages: Message[], json: boolean, maxTokens: number): Promise<string> {
   if (!config.apiKey) throw new Error("No model key is set (BANKR_API_KEY or OPENROUTER_API_KEY).");
   const bankr = config.provider === "bankr";
   const response = await (config.fetch ?? fetch)(config.baseUrl ?? (bankr ? BANKR_ENDPOINT : OPENROUTER_ENDPOINT), {
@@ -68,7 +89,7 @@ const CLASSIFY_SYSTEM = [
 ].join("\n");
 
 /** Strict parse. Throws on anything that does not match, so a bad answer becomes "unknown", not a guess. */
-export function parseClassification(content: string, openKeys: string[]): EventClassification {
+export function parseClassification(content: string, openKeys: string[]): Omit<EventClassification, "model"> {
   const start = content.indexOf("{");
   const end = content.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("The model did not return JSON.");
@@ -104,8 +125,8 @@ export async function classifyEvent(
     "FILING TEXT (untrusted):",
     input.text,
   ].join("\n");
-  const content = await complete(config, [{ role: "system", content: CLASSIFY_SYSTEM }, { role: "user", content: user }], true, 400);
-  return parseClassification(content, input.openKeys);
+  const answer = await ask(config, [{ role: "system", content: CLASSIFY_SYSTEM }, { role: "user", content: user }], true, 400);
+  return { ...parseClassification(answer.content, input.openKeys), model: answer.model };
 }
 
 /** A short plain-language thesis for a reader. Written after the decision is final and stored as text only. */
@@ -119,6 +140,6 @@ export async function writeThesis(
     "Do not write as if you chose the trade.",
   ].join(" ");
   const user = JSON.stringify(input);
-  const content = await complete(config, [{ role: "system", content: system }, { role: "user", content: user }], false, 220);
-  return content.trim().slice(0, 700);
+  const answer = await ask(config, [{ role: "system", content: system }, { role: "user", content: user }], false, 220);
+  return answer.content.trim().slice(0, 700);
 }

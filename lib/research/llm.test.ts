@@ -95,3 +95,27 @@ test("through Bankr the request goes to the Bankr gateway with a bearer key and 
     /Bankr LLM Gateway returned 402/,
   );
 });
+
+test("when Bankr fails (402, no credits) the call falls back to OpenRouter and records who answered", async () => {
+  const urls: string[] = [];
+  const fetchStub = (async (url: string) => {
+    urls.push(url);
+    if (url.includes("bankr")) return new Response("{}", { status: 402 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: valid() } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const input = { symbol: "NVDAc", form: "8-K", items: [], filedAt: "2026-05-18", text: "x", openKeys: [] };
+  const result = await classifyEvent(input, {
+    apiKey: "bk",
+    model: "claude-haiku-5.5",
+    provider: "bankr",
+    fetch: fetchStub,
+    fallback: { apiKey: "or", model: "anthropic/claude-haiku-5.5", provider: "openrouter", fetch: fetchStub },
+  });
+  assert.equal(urls.length, 2);
+  assert.match(urls[0], /llm\.bankr\.bot/);
+  assert.match(urls[1], /openrouter/);
+  assert.equal(result.model, "anthropic/claude-haiku-5.5");
+  const ok = (async () => new Response(JSON.stringify({ choices: [{ message: { content: valid() } }] }), { status: 200 })) as unknown as typeof fetch;
+  const direct = await classifyEvent(input, { apiKey: "bk", model: "claude-haiku-5.5", provider: "bankr", fetch: ok });
+  assert.equal(direct.model, "bankr/claude-haiku-5.5");
+});

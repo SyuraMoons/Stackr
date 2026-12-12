@@ -1,4 +1,4 @@
-import { eventClassesSince, insertEventClass, type EventClassRow } from "../db";
+import { eventClassesSince, insertEventClass, takeLlmCall, type EventClassRow } from "../db";
 import { loadFilingText, loadRecentFilings, recentEvents, type EdgarDeps } from "./edgar";
 import { classifyEvent, type LlmConfig } from "./llm";
 import { EVENT_WINDOW_DAYS } from "./score";
@@ -29,7 +29,14 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export async function loadSentiment(
   symbol: string,
   cik: string,
-  deps: { edgar: EdgarDeps; llm: LlmConfig; databasePath: string; nowMs: number },
+  deps: {
+    edgar: EdgarDeps;
+    llm: LlmConfig;
+    databasePath: string;
+    nowMs: number;
+    /** Model calls allowed per UTC day across every wallet. A filing is shared by all of them, so it counts here only. */
+    dailyLimit?: number;
+  },
 ): Promise<Sentiment> {
   const { nowMs, databasePath } = deps;
   const read = (): Sentiment["events"] => eventClassesSince(databasePath, symbol, day(nowMs - EVENT_WINDOW_DAYS * 86_400_000));
@@ -43,6 +50,9 @@ export async function loadSentiment(
     // Oldest first, so a later filing can resolve an earlier open event.
     for (const filing of fresh.reverse()) {
       const openKeys = readOpen().filter((event) => event.adverse).map((event) => event.eventKey);
+      if (deps.llm.apiKey && deps.dailyLimit !== undefined && !takeLlmCall(databasePath, [{ scope: "all", limit: deps.dailyLimit }], nowMs)) {
+        throw new Error("The daily model call limit is reached. New filings wait until tomorrow (UTC).");
+      }
       const text = await loadFilingText(cik, filing, deps.edgar);
       const result = await classifyEvent(
         { symbol, form: filing.form, items: filing.items, filedAt: filing.filedAt, text, openKeys },
@@ -58,7 +68,7 @@ export async function loadSentiment(
         adverse: result.adverse,
         resolves: result.resolves,
         summary: result.summary,
-        model: deps.llm.provider === "bankr" ? `bankr/${deps.llm.model}` : deps.llm.model,
+        model: result.model,
       });
     }
     return { events: read(), openEvents: readOpen(), searchOk: true, error: null };
