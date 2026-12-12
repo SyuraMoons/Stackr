@@ -2,6 +2,8 @@
  * Coinbase's public list of tokenized stocks, trimmed for the Markets board. Read-only: nothing here
  * touches a wallet, and the agents still trade only the watchlist.
  */
+import { logoPath } from "./logoProxy";
+
 const TOKEN_LIST = "https://api.coinbase.com/v1/tokenized-stocks";
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
@@ -50,7 +52,8 @@ export function trimRecord(record: Record): ListedStock | null {
   return {
     symbol,
     name: text(record.name) ?? symbol,
-    iconUrl: text(record.icon_url),
+    // Served through our own /api/logo, since some networks block Coinbase's image host.
+    iconUrl: logoPath(text(record.icon_url)),
     contract: text(record.contract_address),
     isin: text(record.isin),
     supply: positive(record.total_supply),
