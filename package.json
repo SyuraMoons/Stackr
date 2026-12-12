@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "tick": "tsx worker/tick.ts",
-    "test": "tsx --test lib/config.test.ts lib/rule.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/session.test.ts lib/guard.test.ts lib/eligibility.test.ts lib/swap.test.ts lib/runAgent.test.ts lib/deposits.test.ts lib/treasury.test.ts lib/research/indicators.test.ts lib/research/facts.test.ts lib/research/score.test.ts lib/research/decide.test.ts lib/research/llm.test.ts lib/research/candles.test.ts lib/research/edgar.test.ts lib/research/runResearch.test.ts lib/research/events.test.ts lib/research/report.test.ts",
+    "test": "tsx --test lib/config.test.ts lib/rule.test.ts lib/marketHours.test.ts lib/format.test.ts lib/db.test.ts lib/poolMath.test.ts lib/agents.test.ts lib/base.test.ts lib/session.test.ts lib/guard.test.ts lib/eligibility.test.ts lib/swap.test.ts lib/runAgent.test.ts lib/deposits.test.ts lib/treasury.test.ts lib/research/indicators.test.ts lib/research/facts.test.ts lib/research/score.test.ts lib/research/decide.test.ts lib/research/llm.test.ts lib/research/candles.test.ts lib/research/edgar.test.ts lib/research/runResearch.test.ts lib/research/events.test.ts lib/research/report.test.ts",
     "typecheck": "tsc --noEmit",
     "research:report": "tsx scripts/research-report.ts"
   },

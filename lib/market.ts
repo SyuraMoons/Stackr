@@ -2,17 +2,19 @@ import { getAddress, type Address } from "viem";
 import type { Config } from "./config";
 import { knownToken, readPoolQuote } from "./pool";
 import { tradeThresholdBps } from "./poolMath";
+import { feedFreshness } from "./marketHours";
 import { fetchPublished } from "./quotes";
 import { decide, type Decision, type Holdings } from "./rule";
 import type { DecisionRow } from "./types";
-
-const STALE_MS = 24 * 60 * 60 * 1000;
 
 /** One symbol's prices at one moment. Read once per tick and shared by every wallet's decision. */
 export type MarketSnapshot = {
   symbol: string;
   published: number | null;
+  /** The published value can be traded against: recent and, on mainnet, inside the US session. See lib/marketHours.ts. */
   fresh: boolean;
+  /** Why `fresh` is false, e.g. "outside US market hours: weekend". Null when fresh or when there is no published value. */
+  staleReason?: string | null;
   contractAddress: string | null;
   multiplier: number | null;
   /** Features Coinbase has paused for this token. */
@@ -31,15 +33,15 @@ export type MarketSnapshot = {
 
 export type Evaluation = Decision & { reason: string };
 
-export async function readMarket(config: Config): Promise<MarketSnapshot[]> {
+export async function readMarket(config: Config, nowMs: number = Date.now()): Promise<MarketSnapshot[]> {
   const snapshots: MarketSnapshot[] = [];
   for (const symbol of config.watchlist) {
-    snapshots.push(await readSymbol(config, symbol));
+    snapshots.push(await readSymbol(config, symbol, nowMs));
   }
   return snapshots;
 }
 
-async function readSymbol(config: Config, symbol: string): Promise<MarketSnapshot> {
+async function readSymbol(config: Config, symbol: string, nowMs: number): Promise<MarketSnapshot> {
   let published: number | null = null;
   let updatedAt: string | null = null;
   let contractAddress: string | null = null;
@@ -69,8 +71,8 @@ async function readSymbol(config: Config, symbol: string): Promise<MarketSnapsho
   if (multiplier === null) multiplier = poolRead.multiplier;
   if (contractAddress === null) contractAddress = poolRead.contractAddress;
 
-  const fresh = published !== null && updatedAt !== null && Date.now() - Date.parse(updatedAt) <= STALE_MS;
-  const base = { symbol, published, fresh, contractAddress, multiplier, pausedFeatures, reasonPrefix };
+  const { fresh, staleReason } = feedFreshness({ network: config.network, published, updatedAt, nowMs });
+  const base = { symbol, published, fresh, staleReason, contractAddress, multiplier, pausedFeatures, reasonPrefix };
 
   if (!poolRead.ok) {
     return { ...base, pool: null, poolAddress: null, roundTripBps: null, thresholdBps: null, poolMiss: poolRead.reason };
@@ -99,6 +101,7 @@ export function evaluate(snapshot: MarketSnapshot, holdings?: Holdings): Evaluat
     published: snapshot.published,
     pool: snapshot.pool,
     feedFresh: snapshot.fresh,
+    staleReason: snapshot.staleReason,
     minGapBps: snapshot.thresholdBps,
     holdings,
   });

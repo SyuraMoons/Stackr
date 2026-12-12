@@ -7,7 +7,7 @@ import { encodeAbiParameters, encodeEventTopics, erc20Abi, parseUnits, type Addr
 import { base } from "viem/chains";
 import type { WalletBalances } from "./balances";
 import { loadConfig } from "./config.ts";
-import { decisionsForWallet, fillsForWallet, insertAgentWallet, tryLockWallet, unlockWallet } from "./db.ts";
+import { decisionsForWallet, fillsForWallet, insertAgentWallet, insertFill, tryLockWallet, unlockWallet } from "./db.ts";
 import { checkTx } from "./guard.ts";
 import type { MarketSnapshot } from "./market.ts";
 import type { NetworkInfo } from "./network";
@@ -141,6 +141,37 @@ test("an onchain revert keeps the hash but records no fill and no buy", async ()
   assert.ok(rows[0].txHash);
   assert.match(rows[0].reason, /reverted/);
   assert.equal(fillsForWallet(path, wallet.id).length, 0);
+});
+
+test("a gap that stays open stops buying at the position limit, even after the price falls", async () => {
+  const wallet = newWallet();
+  // Four earlier buys of 25 USDC each: 100 USDC in, the default limit.
+  for (let i = 0; i < 4; i += 1) {
+    insertFill(path, {
+      walletId: wallet.id,
+      decisionId: null,
+      side: "buy",
+      symbol: "NVDAc",
+      tokenAddress: NVDA,
+      usdcAmount: parseUnits("25", 6),
+      tokenAmount: 25_510_204n,
+      gasCostWei: null,
+      txHash: `0x${wallet.id.toString(16).padStart(8, "0")}${i.toString().padStart(56, "0")}`,
+      recordedAt: new Date().toISOString(),
+    });
+  }
+  let sends = 0;
+  // The pool fell to 70, so the tokens are worth about 71 USDC. The limit still counts what was paid.
+  const report = await runAgent(
+    wallet,
+    [snapshot({ pool: 70 })],
+    deps({ state: { usdc: parseUnits("500", 6), token: 4n * 25_510_204n }, onSend: () => (sends += 1) }),
+  );
+  assert.equal(report.status, "done");
+  assert.equal(sends, 0);
+  const row = decisionsForWallet(path, wallet.address, 10)[0];
+  assert.equal(row.kind, "refuse");
+  assert.match(row.reason, /position limit/);
 });
 
 test("a sell with no tokens held is refused and nothing is sent", async () => {

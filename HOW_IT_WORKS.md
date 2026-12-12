@@ -9,7 +9,7 @@ A tokenized stock on Base, such as NVDAc, is a token that stands for a real Nvid
 Those are separate markets, so the prices can differ.
 
 - The exchange price is what people pay for the share.
-- Coinbase publishes a reference value from that share price, already adjusted by the token's multiplier when a split or dividend changes how many shares one token represents. That number is the token's reference, so it is compared with the pool's price per token. The multiplier is applied again only when a token balance is converted into shares. The feed updates on a 0.5% move or at least every 24 hours, and it sits still at night, on weekends, and during corporate actions. It does not buy or sell the token.
+- Coinbase publishes a reference value from that share price, already adjusted by the token's multiplier when a split or dividend changes how many shares one token represents. That number is the token's reference, so it is compared with the pool's price per token. The multiplier is applied again only when a token balance is converted into shares. The feed updates on a 0.5% move or at least every 24 hours, and it sits still at night, on weekends, and during corporate actions. So on mainnet the agents treat it as current only during the NYSE regular session, from 15 minutes after the 09:30 open until the close (`lib/marketHours.ts`). Outside it, every decision refuses with reason `outside US market hours: ...`. The test network (Base Sepolia) skips this check. It does not buy or sell the token.
 - The pool price is whatever the last swap in that pool paid. A small pool moves when one person trades.
 
 Base, the chain, does not spend money to push these together. There is no peg contract and no AI on Base whose job is to align them.

@@ -84,6 +84,7 @@ export async function runResearch(wallet: AgentWalletRow, market: MarketSnapshot
         published: snapshot.published,
         pool: snapshot.pool,
         feedFresh: snapshot.fresh,
+        staleReason: snapshot.staleReason,
         pausedFeatures: snapshot.pausedFeatures,
         holdings: {
           usdcRaw: BigInt(balances.usdc.raw),

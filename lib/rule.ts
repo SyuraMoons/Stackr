@@ -12,6 +12,16 @@ export type Holdings = {
   tokenDecimals: number;
   /** Per-trade cap, USDC base units (6 decimals). */
   capUsdc: bigint;
+  /**
+   * Most of this token the wallet may hold, USDC base units (6 decimals), counted as in `costBasisUsdc`.
+   * A buy is shrunk to fit under it, and refused once the position is there. Omit for no limit.
+   */
+  maxPositionUsdc?: bigint;
+  /**
+   * Net USDC this wallet has put into the token through its own fills (buys minus sells), USDC base units.
+   * The position counts as the larger of this and its market value, so a falling price frees no room to buy more.
+   */
+  costBasisUsdc?: bigint;
 };
 
 export type Decision = {
@@ -29,6 +39,8 @@ export type RuleInput = {
   published: number | null;
   pool: number | null;
   feedFresh: boolean;
+  /** Why the feed is not fresh, shown as the refusal reason. Defaults to "stale published value". */
+  staleReason?: string | null;
   minGapBps: number;
   /** Omit for a market-only row. With it, the rule sells only what is held and buys only with the USDC on hand. */
   holdings?: Holdings;
@@ -40,7 +52,7 @@ export type RuleInput = {
  * With holdings, a sell needs tokens in the wallet and a buy needs USDC in it.
  */
 export function decide(input: RuleInput): Decision {
-  const { published, pool, feedFresh, minGapBps, holdings } = input;
+  const { published, pool, feedFresh, staleReason, minGapBps, holdings } = input;
 
   if (published === null || pool === null) {
     return { kind: "refuse", gapBps: null, reason: "missing price", amountIn: null };
@@ -53,16 +65,21 @@ export function decide(input: RuleInput): Decision {
   const rounded = Math.round(gapBps);
 
   if (!feedFresh) {
-    return { kind: "refuse", gapBps: rounded, reason: "stale published value", amountIn: null };
+    return { kind: "refuse", gapBps: rounded, reason: staleReason ?? "stale published value", amountIn: null };
   }
 
   if (gapBps <= -minGapBps) {
     const reason = "pool is cheaper than the published value by more than the cost";
     if (!holdings) return { kind: "buy", gapBps: rounded, reason, amountIn: null };
-    const amountIn = holdings.usdcRaw < holdings.capUsdc ? holdings.usdcRaw : holdings.capUsdc;
+    const room = roomUnderPosition(holdings, pool);
+    if (room !== null && room < MIN_TRADE_USDC) {
+      return { kind: "refuse", gapBps: rounded, reason: "pool is cheap but the position limit for this token is reached (counting net USDC paid, losses included)", amountIn: null };
+    }
+    let amountIn = holdings.usdcRaw < holdings.capUsdc ? holdings.usdcRaw : holdings.capUsdc;
     if (amountIn < MIN_TRADE_USDC) {
       return { kind: "refuse", gapBps: rounded, reason: "pool is cheap but the wallet has no USDC to buy with", amountIn: null };
     }
+    if (room !== null && room < amountIn) amountIn = room;
     return { kind: "buy", gapBps: rounded, reason, amountIn };
   }
 
@@ -71,7 +88,7 @@ export function decide(input: RuleInput): Decision {
     if (!holdings) return { kind: "sell", gapBps: rounded, reason, amountIn: null };
     const sized = sellAmount(holdings, pool);
     if (sized === null) {
-      return { kind: "refuse", gapBps: rounded, reason: "pool is rich but the wallet holds none of this token to sell", amountIn: null };
+      return { kind: "refuse", gapBps: rounded, reason: "pool is rich but the wallet holds less than $1 of this token to sell", amountIn: null };
     }
     return { kind: "sell", gapBps: rounded, reason, amountIn: sized };
   }
@@ -82,6 +99,17 @@ export function decide(input: RuleInput): Decision {
     reason: "gap is inside the cost",
     amountIn: null,
   };
+}
+
+/** USDC still allowed into this token before the position limit, or null when there is no limit. */
+export function roomUnderPosition(holdings: Holdings, poolPrice: number): bigint | null {
+  if (holdings.maxPositionUsdc === undefined) return null;
+  const priceMicro = BigInt(Math.round(poolPrice * 1_000_000));
+  const unit = 10n ** BigInt(holdings.tokenDecimals);
+  const marketUsdc = (holdings.tokenRaw * priceMicro) / unit;
+  const basisUsdc = holdings.costBasisUsdc ?? 0n;
+  const heldUsdc = marketUsdc > basisUsdc ? marketUsdc : basisUsdc;
+  return holdings.maxPositionUsdc > heldUsdc ? holdings.maxPositionUsdc - heldUsdc : 0n;
 }
 
 /** Tokens to sell: all that are held, up to the cap's worth at the pool price. Null when that is dust. */
